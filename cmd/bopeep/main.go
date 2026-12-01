@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,15 +12,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itochan/bopeep/internal/execx"
+	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/hook"
+	"github.com/itochan/bopeep/internal/mux/detect"
 	"github.com/itochan/bopeep/internal/paths"
 	"github.com/itochan/bopeep/internal/report"
+	"github.com/itochan/bopeep/internal/tui"
 )
+
+const openURLTimeout = 20 * time.Second
 
 const usage = `usage: bopeep <command>
 
 commands:
-` + "\thook <Event>\trecord a Claude Code hook event (reads JSON on stdin)\n" +
+` + "\ttui\t\tshow the board of sessions and reviews\n" +
+	"\thook <Event>\trecord a Claude Code hook event (reads JSON on stdin)\n" +
 	"\thooks\t\tprint the settings.json snippet that installs the hooks\n" +
 	"\ttitle <text>\treport what this session is doing\n" +
 	"\task <text>\treport a question for the human\n" +
@@ -48,9 +56,34 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runHooks(stdout, stderr)
 	case "title", "ask", "wait", "link":
 		return runReport(args[1], args[2:], stderr)
+	case "tui":
+		return runTUI(stderr)
 	}
 	_, _ = fmt.Fprintf(stderr, "bopeep: unknown command %q\n\n%s", args[1], usage)
 	return 2
+}
+
+func runTUI(stderr io.Writer) int {
+	d := tui.Deps{
+		StateDir: paths.StateDir(os.Getenv),
+		Mux:      detect.Detect(os.Getenv, execx.OS),
+		GH:       gh.Client{Run: execx.OS},
+		Now:      time.Now,
+		OpenURL:  openPR,
+	}
+	if err := tui.Run(d); err != nil {
+		_, _ = fmt.Fprintf(stderr, "bopeep: tui: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// openPR opens a pull request in the browser through gh.
+func openPR(url string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), openURLTimeout)
+	defer cancel()
+	_, err := execx.OS(ctx, "gh", "pr", "view", "--web", url)
+	return err
 }
 
 func runHooks(stdout, stderr io.Writer) int {

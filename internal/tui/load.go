@@ -1,0 +1,203 @@
+package tui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/events"
+	"github.com/itochan/bopeep/internal/gh"
+	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/transcript"
+)
+
+// Refresh intervals (spec §10, task brief).
+const (
+	eventsInterval = time.Second
+	panesInterval  = 3 * time.Second
+	ghInterval     = 5 * time.Minute
+	muxTimeout     = 10 * time.Second
+)
+
+// Messages produced by the commands below. seq lets Update drop a result that
+// lands after a newer one.
+type (
+	localMsg struct {
+		seq         int
+		events      map[string][]events.Event
+		closed      []closed.Record
+		transcripts map[string]transcript.Info
+		// err is shown to the user. failed means nothing was loaded and the
+		// previous data should stay; a transcript error alone is not fatal.
+		err    error
+		failed bool
+	}
+	panesMsg struct {
+		seq   int
+		panes []mux.Pane
+		err   error
+	}
+	eventsSigMsg struct{ sig time.Time }
+	viewerMsg    struct {
+		login string
+		err   error
+	}
+	cacheMsg struct {
+		snap gh.Snapshot
+		err  error
+	}
+	fetchMsg  struct{ snap gh.Snapshot }
+	savedMsg  struct{ err error }
+	actionMsg struct{ err error }
+
+	eventsTickMsg struct{}
+	panesTickMsg  struct{}
+	ghTickMsg     struct{}
+)
+
+func eventsTick() tea.Cmd {
+	return tea.Tick(eventsInterval, func(time.Time) tea.Msg { return eventsTickMsg{} })
+}
+
+func panesTick() tea.Cmd {
+	return tea.Tick(panesInterval, func(time.Time) tea.Msg { return panesTickMsg{} })
+}
+
+func ghTick() tea.Cmd {
+	return tea.Tick(ghInterval, func(time.Time) tea.Msg { return ghTickMsg{} })
+}
+
+// eventsSignature is the latest modification time of the events directory and
+// the files in it. Hooks append to existing files, which leaves the directory's
+// own mtime unchanged, so the files are stat'ed too. Errors yield what could be
+// seen; a missing directory yields the zero time.
+func eventsSignature(stateDir string) time.Time {
+	dir := filepath.Join(stateDir, "events")
+	var latest time.Time
+	st, err := os.Stat(dir)
+	if err != nil {
+		return latest
+	}
+	latest = st.ModTime()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return latest
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+	}
+	return latest
+}
+
+func statEvents(stateDir string) tea.Cmd {
+	return func() tea.Msg { return eventsSigMsg{sig: eventsSignature(stateDir)} }
+}
+
+// loadLocal reads events, closed sessions and, for each session, the
+// transcript named by its latest event with a TranscriptPath.
+func loadLocal(stateDir string, reader *transcript.Reader, seq int) tea.Cmd {
+	return func() tea.Msg {
+		evs, err := events.LoadAll(stateDir)
+		if err != nil {
+			return localMsg{seq: seq, err: err, failed: true}
+		}
+		recs, err := closed.LoadAll(stateDir)
+		if err != nil {
+			return localMsg{seq: seq, err: err, failed: true}
+		}
+		msg := localMsg{seq: seq, events: evs, closed: recs}
+		msg.transcripts = map[string]transcript.Info{}
+		for sid, list := range evs {
+			path := ""
+			for i := len(list) - 1; i >= 0 && path == ""; i-- {
+				path = list[i].TranscriptPath
+			}
+			if path == "" {
+				continue
+			}
+			info, err := reader.Read(path)
+			if err != nil {
+				msg.err = err
+				continue
+			}
+			msg.transcripts[sid] = info
+		}
+		return msg
+	}
+}
+
+func loadPanes(m mux.Mux, seq int) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), muxTimeout)
+		defer cancel()
+		panes, err := m.Panes(ctx)
+		return panesMsg{seq: seq, panes: panes, err: err}
+	}
+}
+
+func loadViewer(c gh.Client) tea.Cmd {
+	return func() tea.Msg {
+		login, err := c.Viewer(context.Background())
+		return viewerMsg{login: login, err: err}
+	}
+}
+
+func loadCache(stateDir string) tea.Cmd {
+	return func() tea.Msg {
+		s, err := gh.LoadCache(stateDir)
+		return cacheMsg{snap: s, err: err}
+	}
+}
+
+func fetchGitHub(c gh.Client, me string, linked []string) tea.Cmd {
+	return func() tea.Msg {
+		return fetchMsg{snap: gh.Fetch(context.Background(), c, me, linked)}
+	}
+}
+
+func saveCache(stateDir string, s gh.Snapshot) tea.Cmd {
+	return func() tea.Msg { return savedMsg{err: gh.SaveCache(stateDir, s)} }
+}
+
+func focusPane(m mux.Mux, p mux.Pane) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), muxTimeout)
+		defer cancel()
+		return actionMsg{err: m.Focus(ctx, p)}
+	}
+}
+
+func openURL(open func(string) error, url string) tea.Cmd {
+	return func() tea.Msg { return actionMsg{err: open(url)} }
+}
+
+// mergeSnapshots overlays a failed fetch's partial results on the last good
+// snapshot. FetchedAt stays the good one's so the footer shows the cache age.
+func mergeSnapshots(good, failed gh.Snapshot) gh.Snapshot {
+	out := gh.Snapshot{FetchedAt: good.FetchedAt, Queue: good.Queue, Err: failed.Err}
+	out.PRs = make(map[string]gh.PR, len(good.PRs)+len(failed.PRs))
+	for u, pr := range good.PRs {
+		out.PRs[u] = pr
+	}
+	for u, pr := range failed.PRs {
+		out.PRs[u] = pr
+	}
+	if len(failed.Queue) > 0 {
+		out.Queue = failed.Queue
+	}
+	return out
+}

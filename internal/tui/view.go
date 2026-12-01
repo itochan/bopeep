@@ -1,0 +1,227 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/itochan/bopeep/internal/board"
+)
+
+const (
+	titleWidth = 24 // display cells; CJK characters take 2
+	ageWidth   = 4  // "now", "59m", "23h", "99d"
+	errWidth   = 60 // runes of gh's error shown in the footer
+	keyHelp    = "Enter focus  r refresh  q quit"
+)
+
+var (
+	headerStyle   = lipgloss.NewStyle().Bold(true)
+	selectedStyle = lipgloss.NewStyle().Reverse(true)
+	faintStyle    = lipgloss.NewStyle().Faint(true)
+)
+
+func (m model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+func (m model) render() string {
+	var body []string
+	sel := -1
+	for i := 0; i < len(m.rows); {
+		col := m.rows[i].Column
+		j := i
+		for j < len(m.rows) && m.rows[j].Column == col {
+			j++
+		}
+		body = append(body, headerStyle.Render(fmt.Sprintf("%s (%d)", col, j-i)))
+		for k := i; k < j; k++ {
+			if k == m.cursor {
+				sel = len(body)
+			}
+			body = append(body, m.rowLine(m.rows[k], k == m.cursor))
+		}
+		i = j
+	}
+
+	var foot []string
+	if sel >= 0 {
+		for _, l := range detailLines(m.rows[m.cursor]) {
+			foot = append(foot, faintStyle.Render(truncate(l, m.width)))
+		}
+	}
+	foot = append(foot, m.footer())
+
+	if m.height > 0 {
+		body = scroll(body, sel, m.height-len(foot))
+	}
+	return strings.Join(append(body, foot...), "\n")
+}
+
+// scroll keeps at most room lines of body, with the selected line visible.
+func scroll(body []string, sel, room int) []string {
+	room = max(room, 1)
+	if len(body) <= room {
+		return body
+	}
+	start := 0
+	if sel >= room {
+		start = sel - room + 1
+	}
+	return body[start : start+room]
+}
+
+// rowLine renders "  <mark> <title> <detail> ... <age>", the age flush with the
+// right edge of the terminal.
+func (m model) rowLine(r board.Row, selected bool) string {
+	mark := r.Mark
+	if mark == "" {
+		mark = " "
+	}
+	left := "  " + mark + " " + padRight(truncate(clean(r.Title), titleWidth), titleWidth) + "  "
+	right := padLeft(age(m.now, r.Since), ageWidth)
+	room := max(m.width-lipgloss.Width(left)-ageWidth-1, 0)
+	detail := truncate(clean(r.Detail), room)
+	gap := max(m.width-lipgloss.Width(left)-lipgloss.Width(detail)-ageWidth, 1)
+	line := left + detail + strings.Repeat(" ", gap) + right
+	if selected {
+		return selectedStyle.Render(line)
+	}
+	return line
+}
+
+// detailLines describes the selected row: where it runs, its PR, its session,
+// and for a closed session how to resume it.
+func detailLines(r board.Row) []string {
+	var parts []string
+	for _, s := range []string{r.CWD, prURLOf(r), r.SessionID} {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	var out []string
+	if len(parts) > 0 {
+		out = append(out, "  "+strings.Join(parts, "  "))
+	}
+	if r.Closed != nil && r.SessionID != "" {
+		cmd := "claude --resume " + r.SessionID
+		if r.CWD != "" {
+			cmd = "cd " + r.CWD + " && " + cmd
+		}
+		out = append(out, "  "+cmd)
+	}
+	return out
+}
+
+func prURLOf(r board.Row) string {
+	if r.PR == nil {
+		return ""
+	}
+	return r.PR.URL
+}
+
+func (m model) footer() string {
+	parts := []string{m.ghStatus()}
+	switch {
+	case m.d.Mux == nil:
+		parts = append(parts, "herdr: not detected")
+	case m.herdrErr != "":
+		parts = append(parts, "herdr: error: "+firstRunes(clean(m.herdrErr), errWidth))
+	}
+	if m.notice != "" && m.now.Before(m.noticeUntil) {
+		parts = append(parts, firstRunes(clean(m.notice), errWidth))
+	}
+	return strings.Join(parts, "  ") + "   " + keyHelp
+}
+
+// ghStatus is "gh: ok (2m ago)" or "gh: error: <msg> (cache 12m ago)".
+func (m model) ghStatus() string {
+	errMsg := m.viewerErr
+	if errMsg == "" && m.failed != nil {
+		errMsg = m.failed.Err
+	}
+	at := m.good.FetchedAt
+	if errMsg != "" {
+		s := "gh: error: " + firstRunes(clean(errMsg), errWidth)
+		if !at.IsZero() {
+			s += " (cache " + ago(m.now, at) + ")"
+		}
+		return s
+	}
+	if at.IsZero() {
+		return "gh: loading"
+	}
+	return "gh: ok (" + ago(m.now, at) + ")"
+}
+
+// age is the short relative time shown at the right of a row: "now", "3m",
+// "2h", "1d"; empty when since is unknown.
+func age(now, since time.Time) string {
+	if since.IsZero() {
+		return ""
+	}
+	d := now.Sub(since)
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+}
+
+func ago(now, t time.Time) string {
+	if a := age(now, t); a != "now" {
+		return a + " ago"
+	}
+	return "just now"
+}
+
+// clean flattens s to one line.
+func clean(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func firstRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+// truncate cuts s to at most w display cells, marking a cut with "…".
+func truncate(s string, w int) string {
+	if lipgloss.Width(s) <= w {
+		return s
+	}
+	if w <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	used := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if used+rw > w-1 {
+			break
+		}
+		b.WriteRune(r)
+		used += rw
+	}
+	return b.String() + "…"
+}
+
+func padRight(s string, w int) string {
+	return s + strings.Repeat(" ", max(w-lipgloss.Width(s), 0))
+}
+
+func padLeft(s string, w int) string {
+	return strings.Repeat(" ", max(w-lipgloss.Width(s), 0)) + s
+}
