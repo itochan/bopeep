@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,8 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/itochan/bopeep/internal/board"
+	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
 )
 
@@ -147,5 +151,54 @@ func TestViewScrollsToSelection(t *testing.T) {
 	}
 	if !strings.Contains(out, sel.Title) {
 		t.Errorf("selected row %q scrolled out of view:\n%s", sel.Title, out)
+	}
+}
+
+func TestViewFitsTerminalInGHErrorState(t *testing.T) {
+	for _, width := range []int{80, 40, 30} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			const height = 8
+			d := testDeps(t, nil)
+			d.Now = fixedNow(t0.Add(12 * time.Minute))
+			d.OpenURL = func(string) error { return errors.New(strings.Repeat("browser failed ", 10)) }
+			failed := gh.Snapshot{Err: strings.Repeat("gh search prs: HTTP 502 ", 10)}
+			m := send(t, New(d),
+				tea.WindowSizeMsg{Width: width, Height: height},
+				localMsg{closed: []closed.Record{{
+					TS: t0, SessionID: "s9", Title: strings.Repeat("長いタイトル", 10),
+					CWD: "/work/example/" + strings.Repeat("deep/", 20) + "app", PRURL: pr43URL,
+				}}},
+				cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42), newCommitsPR(43))},
+				fetchMsg{snap: failed},
+			)
+			m, cmd := m.Update(keyPress("enter")) // OpenURL fails: the notice shows
+			m = send(t, m, runCmd(cmd))
+
+			if mm := m.(model); mm.failed == nil || mm.notice == "" {
+				t.Fatal("not in the gh-error state with a notice")
+			}
+			out := render(m)
+			lines := strings.Split(out, "\n")
+			if len(lines) > height {
+				t.Errorf("%d lines, want at most %d:\n%s", len(lines), height, out)
+			}
+			for _, l := range lines {
+				if w := lipgloss.Width(l); w > width {
+					t.Errorf("line is %d cells wide, want at most %d: %q", w, width, l)
+				}
+			}
+			for _, want := range []string{"gh: error: gh", "Enter focus  r refresh  q quit"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("view lacks %q:\n%s", want, out)
+				}
+			}
+			if width >= 80 {
+				for _, want := range []string{"gh search prs: HTTP 502", "(cache 12m ago)", "q quit   herdr: not detected  browser failed"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("view lacks %q:\n%s", want, out)
+					}
+				}
+			}
+		})
 	}
 }

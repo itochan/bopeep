@@ -39,7 +39,7 @@ func (m model) render() string {
 		for j < len(m.rows) && m.rows[j].Column == col {
 			j++
 		}
-		body = append(body, headerStyle.Render(fmt.Sprintf("%s (%d)", col, j-i)))
+		body = append(body, headerStyle.Render(truncate(fmt.Sprintf("%s (%d)", col, j-i), m.width)))
 		for k := i; k < j; k++ {
 			if k == m.cursor {
 				sel = len(body)
@@ -55,7 +55,7 @@ func (m model) render() string {
 			foot = append(foot, faintStyle.Render(truncate(l, m.width)))
 		}
 	}
-	foot = append(foot, m.footer())
+	foot = append(foot, m.footer()...)
 
 	if m.height > 0 {
 		body = scroll(body, sel, m.height-len(foot))
@@ -88,7 +88,7 @@ func (m model) rowLine(r board.Row, selected bool) string {
 	room := max(m.width-lipgloss.Width(left)-ageWidth-1, 0)
 	detail := truncate(clean(r.Detail), room)
 	gap := max(m.width-lipgloss.Width(left)-lipgloss.Width(detail)-ageWidth, 1)
-	line := left + detail + strings.Repeat(" ", gap) + right
+	line := truncate(left+detail+strings.Repeat(" ", gap)+right, m.width)
 	if selected {
 		return selectedStyle.Render(line)
 	}
@@ -125,21 +125,30 @@ func prURLOf(r board.Row) string {
 	return r.PR.URL
 }
 
-func (m model) footer() string {
-	parts := []string{m.ghStatus()}
+// footer is two lines, each cut to the terminal width so that neither wraps:
+// the gh status, then the key help followed by the herdr status and any
+// notice. Only the tail after the key help is cut while the keys fit.
+func (m model) footer() []string {
+	var extra []string
 	switch {
 	case m.d.Mux == nil:
-		parts = append(parts, "herdr: not detected")
+		extra = append(extra, "herdr: not detected")
 	case m.herdrErr != "":
-		parts = append(parts, "herdr: error: "+firstRunes(clean(m.herdrErr), errWidth))
+		extra = append(extra, "herdr: error: "+firstRunes(clean(m.herdrErr), errWidth))
 	}
 	if m.notice != "" && m.now.Before(m.noticeUntil) {
-		parts = append(parts, firstRunes(clean(m.notice), errWidth))
+		extra = append(extra, firstRunes(clean(m.notice), errWidth))
 	}
-	return strings.Join(parts, "  ") + "   " + keyHelp
+	keys := truncate(keyHelp, m.width)
+	if room := m.width - lipgloss.Width(keys); len(extra) > 0 && room > 0 {
+		keys += truncate("   "+strings.Join(extra, "  "), room)
+	}
+	return []string{truncate(m.ghStatus(), m.width), keys}
 }
 
-// ghStatus is "gh: ok (2m ago)" or "gh: error: <msg> (cache 12m ago)".
+// ghStatus is "gh: ok (2m ago)" or "gh: error: <msg> (cache 12m ago)". The
+// message is cut to errWidth runes, and further on a narrow terminal so the
+// cache age stays visible.
 func (m model) ghStatus() string {
 	errMsg := m.viewerErr
 	if errMsg == "" && m.failed != nil {
@@ -147,11 +156,13 @@ func (m model) ghStatus() string {
 	}
 	at := m.good.FetchedAt
 	if errMsg != "" {
-		s := "gh: error: " + firstRunes(clean(errMsg), errWidth)
+		const prefix = "gh: error: "
+		suffix := ""
 		if !at.IsZero() {
-			s += " (cache " + ago(m.now, at) + ")"
+			suffix = " (cache " + ago(m.now, at) + ")"
 		}
-		return s
+		msgRoom := min(errWidth, m.width-lipgloss.Width(prefix)-lipgloss.Width(suffix))
+		return prefix + truncate(firstRunes(clean(errMsg), errWidth), max(msgRoom, 1)) + suffix
 	}
 	if at.IsZero() {
 		return "gh: loading"
