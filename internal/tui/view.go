@@ -80,10 +80,24 @@ func (m model) question() []string {
 			out = append(out, "  - "+b.Reason)
 		}
 		return append(out, "", "y close  any other key cancel")
-	case m.removeWT != "":
-		return []string{fmt.Sprintf("Remove worktree %s? (y/N)", clean(m.removeWT))}
+	case m.remove != nil:
+		return []string{removePrompt(*m.remove)}
 	}
 	return nil
+}
+
+// removePrompt asks to remove a worktree, warning about the ignored files
+// that `git worktree remove` would delete with it.
+func removePrompt(r removeAsk) string {
+	warn := ""
+	if n := len(r.ignored); n > 0 {
+		noun := "files"
+		if n == 1 {
+			noun = "file"
+		}
+		warn = fmt.Sprintf(" %d ignored %s (e.g. %s) will be deleted.", n, noun, clean(r.ignored[0]))
+	}
+	return fmt.Sprintf("Remove worktree %s?%s (y/N)", clean(r.path), warn)
 }
 
 // scroll keeps at most room lines of body, with the selected line visible.

@@ -66,9 +66,9 @@ type model struct {
 	cursor int
 
 	// Closing a tab (spec §11).
-	closing  bool          // a check or close is running
-	confirm  *confirmClose // asking whether to close despite blockers
-	removeWT string        // asking whether to remove this worktree
+	closing bool          // a check or close is running
+	confirm *confirmClose // asking whether to close despite blockers
+	remove  *removeAsk    // asking whether to remove a worktree
 
 	notice      string
 	noticeUntil time.Time
@@ -78,6 +78,12 @@ type model struct {
 type confirmClose struct {
 	row      board.Row
 	blockers []closer.Blocker
+}
+
+// removeAsk is a worktree removal waiting for the user's go-ahead.
+type removeAsk struct {
+	path    string
+	ignored []string // ignored paths that removal would delete
 }
 
 // New returns the board model.
@@ -228,7 +234,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case worktreeMsg:
 		switch {
 		case msg.ok:
-			m.removeWT = msg.path
+			m.remove = &removeAsk{path: msg.path, ignored: msg.ignored}
 		case msg.reason != closer.ReasonNotGit && msg.reason != closer.ReasonNotLinked:
 			// Only a linked worktree is worth a word on why it stays.
 			m.setNotice(closedNotice(msg.title) + "; worktree kept: " + msg.reason)
@@ -258,12 +264,12 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.setNotice("close cancelled")
 		return m, nil
 	}
-	if path := m.removeWT; path != "" {
-		m.removeWT = ""
+	if r := m.remove; r != nil {
+		m.remove = nil
 		if k == "y" {
-			return m, removeWorktree(m.d.Git, path)
+			return m, removeWorktree(m.d.Git, r.path)
 		}
-		m.setNotice("worktree kept: " + path)
+		m.setNotice("worktree kept: " + r.path)
 		return m, nil
 	}
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -175,16 +176,69 @@ func parseSGR(line string) []cell {
 	return out
 }
 
+// applySGR returns the dim state after the SGR parameters params. The
+// arguments of extended colours (38, 48, 58 followed by 5;n or 2;r;g;b, or
+// their colon forms) are skipped, so a colour value is never read as an
+// attribute. A sequence it cannot parse turns dim off: an unknown sequence
+// must never hide typed text.
 func applySGR(params string, dim bool) bool {
-	for p := range strings.SplitSeq(params, ";") {
-		switch p {
-		case "", "0", "22":
+	ps := strings.Split(params, ";")
+	for i := 0; i < len(ps); i++ {
+		p := ps[i]
+		if strings.Contains(p, ":") {
+			// One attribute with sub-parameters, such as 38:2::r:g:b or 4:3.
+			for sub := range strings.SplitSeq(p, ":") {
+				if !digits(sub) {
+					return false
+				}
+			}
+			continue
+		}
+		if !digits(p) {
+			return false
+		}
+		n := 0 // an empty parameter means 0
+		if p != "" {
+			var err error
+			if n, err = strconv.Atoi(p); err != nil {
+				return false
+			}
+		}
+		switch n {
+		case 0, 22:
 			dim = false
-		case "2":
+		case 2:
 			dim = true
+		case 38, 48, 58:
+			if i+1 >= len(ps) {
+				return false
+			}
+			skip := 0
+			switch ps[i+1] {
+			case "5":
+				skip = 2
+			case "2":
+				skip = 4
+			default:
+				return false
+			}
+			if i+skip >= len(ps) {
+				return false
+			}
+			i += skip
 		}
 	}
 	return dim
+}
+
+// digits reports whether s is empty or only ASCII digits.
+func digits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Close records the session in closed.jsonl under stateDir, then closes its
@@ -241,14 +295,32 @@ func WorktreeRemovable(ctx context.Context, run execx.Runner, cwd string, pr *gh
 	return true, ""
 }
 
-// RemoveWorktree runs `git worktree remove <cwd>` from the main worktree. It
-// never passes --force, so git refuses a worktree with changes.
+// IgnoredFiles lists the ignored paths in the worktree at cwd, as `git status
+// --porcelain --ignored` prints them (an ignored directory is one entry).
+// `git worktree remove` deletes them without asking.
+func IgnoredFiles(ctx context.Context, run execx.Runner, cwd string) ([]string, error) {
+	out, err := run(ctx, "git", "-C", cwd, "status", "--porcelain", "--ignored")
+	if err != nil {
+		return nil, fmt.Errorf("git status --ignored: %w", err)
+	}
+	var paths []string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if p, ok := strings.CutPrefix(line, "!! "); ok {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// RemoveWorktree runs `git worktree remove <cwd>` from the repository's
+// common git directory, which works for normal, bare and separate-git-dir
+// layouts. It never passes --force, so git refuses a worktree with changes.
 func RemoveWorktree(ctx context.Context, run execx.Runner, cwd string) error {
 	common, err := revParse(ctx, run, cwd, "--git-common-dir")
 	if err != nil {
 		return err
 	}
-	if _, err := run(ctx, "git", "-C", filepath.Dir(common), "worktree", "remove", cwd); err != nil {
+	if _, err := run(ctx, "git", "-C", common, "worktree", "remove", cwd); err != nil {
 		return fmt.Errorf("git worktree remove: %w", err)
 	}
 	return nil

@@ -70,10 +70,11 @@ type (
 		err error
 	}
 	worktreeMsg struct {
-		title  string // of the closed session
-		path   string
-		ok     bool
-		reason string
+		title   string // of the closed session
+		path    string
+		ok      bool
+		reason  string
+		ignored []string // ignored paths that removal would delete
 	}
 	removedMsg struct {
 		path string
@@ -232,8 +233,19 @@ func checkWorktree(run execx.Runner, row board.Row) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 		defer cancel()
-		ok, reason := closer.WorktreeRemovable(ctx, run, row.CWD, row.PR)
-		return worktreeMsg{title: row.Title, path: row.CWD, ok: ok, reason: reason}
+		msg := worktreeMsg{title: row.Title, path: row.CWD}
+		msg.ok, msg.reason = closer.WorktreeRemovable(ctx, run, row.CWD, row.PR)
+		if !msg.ok {
+			return msg
+		}
+		ignored, err := closer.IgnoredFiles(ctx, run, row.CWD)
+		if err != nil {
+			// Without the list the prompt could not warn about them.
+			msg.ok, msg.reason = false, closer.ReasonStatusFailed
+			return msg
+		}
+		msg.ignored = ignored
+		return msg
 	}
 }
 

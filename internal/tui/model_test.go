@@ -554,3 +554,62 @@ func TestTUIWorktreeKeptNotice(t *testing.T) {
 		})
 	}
 }
+
+func TestTUIWorktreePromptWarnsIgnored(t *testing.T) {
+	const wt = "/work/example/app-feature"
+	for _, tc := range []struct {
+		name    string
+		ignored string
+		want    string
+	}{
+		{"none", "", "Remove worktree " + wt + "? (y/N)"},
+		{"one", "!! .env\n", "Remove worktree " + wt + "? 1 ignored file (e.g. .env) will be deleted. (y/N)"},
+		{"several", "!! .env\n!! node_modules/\n!! debug.log\n", "Remove worktree " + wt + "? 3 ignored files (e.g. .env) will be deleted. (y/N)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDeps(t, &mux.Fake{})
+			d.Git = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch {
+				case slices.Contains(args, "--git-dir"):
+					return []byte("/work/example/app/.git/worktrees/app-feature\n"), nil
+				case slices.Contains(args, "--git-common-dir"):
+					return []byte("/work/example/app/.git\n"), nil
+				case slices.Contains(args, "--ignored"):
+					return []byte(tc.ignored), nil
+				}
+				return nil, nil
+			}
+			row := board.Row{SessionID: "s1", Title: "work", CWD: wt, PR: &gh.PR{URL: pr42URL, State: "MERGED"}}
+			m, cmd := send(t, New(d), tea.WindowSizeMsg{Width: 120, Height: 20}).Update(closeMsg{row: row})
+			m = send(t, m, runAll(cmd)...)
+			if out := render(m); !strings.Contains(out, tc.want) {
+				t.Errorf("view lacks %q:\n%s", tc.want, out)
+			}
+		})
+	}
+}
+
+func TestTUIWorktreeIgnoredListFails(t *testing.T) {
+	d := testDeps(t, &mux.Fake{})
+	d.Git = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch {
+		case slices.Contains(args, "--git-dir"):
+			return []byte("/work/example/app/.git/worktrees/app-feature\n"), nil
+		case slices.Contains(args, "--git-common-dir"):
+			return []byte("/work/example/app/.git\n"), nil
+		case slices.Contains(args, "--ignored"):
+			return nil, errors.New("git status failed")
+		}
+		return nil, nil
+	}
+	row := board.Row{SessionID: "s1", Title: "work", CWD: "/work/example/app-feature", PR: &gh.PR{URL: pr42URL, State: "MERGED"}}
+	m, cmd := send(t, New(d), tea.WindowSizeMsg{Width: 120, Height: 20}).Update(closeMsg{row: row})
+	m = send(t, m, runAll(cmd)...)
+	out := render(m)
+	if strings.Contains(out, "Remove worktree") {
+		t.Errorf("asked to remove although ignored files could not be listed:\n%s", out)
+	}
+	if !strings.Contains(out, "worktree kept: git status failed") {
+		t.Errorf("view lacks the kept notice:\n%s", out)
+	}
+}
