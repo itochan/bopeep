@@ -67,7 +67,7 @@ func Run(eventName string, stdin io.Reader, stdout io.Writer, env Env) (code int
 	}
 	if eventName == "SessionStart" {
 		if g := Guide(in.SessionID); g != "" {
-			_, _ = io.WriteString(stdout, g)
+			printGuide(stdout, g)
 		}
 	}
 	return 0
@@ -88,7 +88,31 @@ func paneFromEnv(getenv func(string) string) *events.PaneRef {
 	return nil
 }
 
-// Guide returns the text printed on SessionStart. It is filled in later.
+type sessionStartOutput struct {
+	HookSpecificOutput struct {
+		HookEventName     string `json:"hookEventName"`
+		AdditionalContext string `json:"additionalContext"`
+	} `json:"hookSpecificOutput"`
+}
+
+// printGuide writes the SessionStart additionalContext JSON to w.
+func printGuide(w io.Writer, guide string) {
+	var out sessionStartOutput
+	out.HookSpecificOutput.HookEventName = "SessionStart"
+	out.HookSpecificOutput.AdditionalContext = guide
+	enc := json.NewEncoder(w) // Encode appends the newline
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(out)
+}
+
+const guide = `bopeep tracks this session on a board. Report state with these commands (they are allowed without prompts):
+- bopeep title "<what this session is doing>"  — once the task is clear, and when it changes.
+- bopeep ask "<question>"                       — when you need a decision from the human. Ask in chat as usual too.
+- bopeep wait --on <who> "<what>"               — when the next move belongs to someone else (e.g. --on alice "fix review comments").
+- bopeep link <PR or issue URL | owner/repo#N>  — when this session is tied to a PR or issue.
+ask and wait are cleared automatically when the human sends the next prompt.`
+
+// Guide returns the text injected into the session on SessionStart.
 func Guide(_ string) string {
-	return ""
+	return guide
 }

@@ -35,3 +35,36 @@ func TestRunHookWritesEvent(t *testing.T) {
 		t.Errorf("code=%d stdout=%q", code, stdout.String())
 	}
 }
+
+func TestRunReportCommands(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s1")
+	ok := [][]string{
+		{"bopeep", "title", "fix", "login"},
+		{"bopeep", "ask", "which", "db?"},
+		{"bopeep", "wait", "--on", "alice", "review", "fix"},
+		{"bopeep", "wait", "--on=bob", "ci"},
+		{"bopeep", "link", "example/app#7"},
+	}
+	for _, args := range ok {
+		var stderr bytes.Buffer
+		if code := run(args, strings.NewReader(""), &bytes.Buffer{}, &stderr); code != 0 {
+			t.Errorf("args=%v code=%d stderr=%q", args, code, stderr.String())
+		}
+	}
+	bad := [][]string{
+		{"bopeep", "title"},
+		{"bopeep", "ask", "  "},
+		{"bopeep", "wait", "review"},
+		{"bopeep", "wait", "--on", "alice"},
+		{"bopeep", "link"},
+		{"bopeep", "link", "a", "b"},
+		{"bopeep", "link", "hello"},
+	}
+	for _, args := range bad {
+		var stderr bytes.Buffer
+		if code := run(args, strings.NewReader(""), &bytes.Buffer{}, &stderr); code != 1 || stderr.Len() == 0 {
+			t.Errorf("args=%v code=%d stderr=%q", args, code, stderr.String())
+		}
+	}
+}
