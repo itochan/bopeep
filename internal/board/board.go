@@ -1,0 +1,264 @@
+// Package board merges events, panes, transcripts, GitHub and closed sessions
+// into the rows of the board (spec §8). It does no I/O.
+package board
+
+import (
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/events"
+	"github.com/itochan/bopeep/internal/gh"
+	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/transcript"
+)
+
+// Column is a board column, declared in display order.
+type Column int
+
+// Columns.
+const (
+	NeedsYou Column = iota
+	WaitingOnOthers
+	Working
+	Idle
+	Cleanup
+)
+
+func (c Column) String() string {
+	switch c {
+	case NeedsYou:
+		return "NEEDS YOU"
+	case WaitingOnOthers:
+		return "WAITING ON OTHERS"
+	case Working:
+		return "WORKING"
+	case Idle:
+		return "IDLE"
+	case Cleanup:
+		return "CLEANUP"
+	}
+	return fmt.Sprintf("Column(%d)", int(c))
+}
+
+// Row is one line of the board.
+type Row struct {
+	Column    Column
+	SessionID string         // empty for tabless PR rows
+	Pane      *mux.Pane      // set only for rows with a tab
+	Closed    *closed.Record // set only for closed-session rows
+	Title     string
+	Detail    string
+	Since     time.Time // zero when unknown
+	// PR is the row's pull request. When it is linked but missing from the
+	// GitHub snapshot, only URL, Repo and Number are filled.
+	PR   *gh.PR
+	CWD  string
+	Mark string
+}
+
+// Input is everything the board is computed from.
+type Input struct {
+	Now time.Time
+	// Events are keyed by session id, each sorted by TS ascending.
+	Events      map[string][]events.Event
+	Panes       []mux.Pane
+	Transcripts map[string]transcript.Info
+	GitHub      gh.Snapshot
+	Closed      []closed.Record
+}
+
+type session struct {
+	pane  mux.Pane
+	evs   []events.Event
+	prURL string
+	issue string
+}
+
+// sessions returns the sessions to show: those running in a pane, once each.
+func sessions(in Input) []session {
+	seen := map[string]bool{}
+	var out []session
+	for _, p := range in.Panes {
+		if p.SessionID == "" || seen[p.SessionID] {
+			continue
+		}
+		seen[p.SessionID] = true
+		evs := in.Events[p.SessionID]
+		pr, issue := linkOf(evs, in.Transcripts[p.SessionID])
+		out = append(out, session{pane: p, evs: evs, prURL: pr, issue: issue})
+	}
+	return out
+}
+
+// LinkedPRs returns the PR URLs linked to the shown sessions, deduplicated and
+// sorted, for gh.Fetch.
+func LinkedPRs(in Input) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range sessions(in) {
+		if s.prURL != "" && !seen[s.prURL] {
+			seen[s.prURL] = true
+			out = append(out, s.prURL)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Compute returns the board rows in column order, each column sorted: NEEDS YOU
+// by Since oldest first, the others newest first, unknown Since last.
+func Compute(in Input) []Row {
+	var rows []Row
+	claimed := map[string]bool{} // PR URLs already shown on a row
+	shown := map[string]bool{}   // session ids with a row
+
+	for _, s := range sessions(in) {
+		rows = append(rows, sessionRow(in, s))
+		shown[s.pane.SessionID] = true
+		if s.prURL != "" {
+			claimed[s.prURL] = true
+		}
+	}
+
+	queued := map[string]bool{}
+	for _, u := range in.GitHub.Queue {
+		queued[u] = true
+	}
+
+	rows = append(rows, closedRows(in, shown, claimed, queued)...)
+	rows = append(rows, tablessRows(in, claimed, queued)...)
+	sortRows(rows)
+	return rows
+}
+
+func sessionRow(in Input, s session) Row {
+	p := s.pane
+	state, since := agentStateOf(p, s.evs)
+	f := facts{
+		state: state,
+		ask:   activeReport(s.evs, events.EventAsk),
+		wait:  activeReport(s.evs, events.EventWait),
+		pr:    lookupPR(in.GitHub, s.prURL),
+	}
+	col, detail, mark := decide(f)
+	if detail == "" {
+		detail = s.issue
+	}
+	cwd := p.CWD
+	for i := len(s.evs) - 1; cwd == "" && i >= 0; i-- {
+		cwd = s.evs[i].CWD
+	}
+	return Row{
+		Column: col, SessionID: p.SessionID, Pane: &p,
+		Title:  sessionTitle(p, s.evs, in.Transcripts[p.SessionID]),
+		Detail: detail, Since: since, PR: f.pr, CWD: cwd, Mark: mark,
+	}
+}
+
+// closedRows shows closed sessions whose PR got new commits or a re-request,
+// unless the session is back in a pane or the PR is already on a row. When
+// several records share a PR, the latest wins.
+func closedRows(in Input, shown, claimed, queued map[string]bool) []Row {
+	latest := map[string]closed.Record{}
+	for _, r := range in.Closed {
+		u, _ := normalizeLink(r.PRURL)
+		if u == "" || claimed[u] || shown[r.SessionID] {
+			continue
+		}
+		pr, ok := in.GitHub.PRs[u]
+		if !ok {
+			continue
+		}
+		if sig := gh.Classify(pr); sig != gh.SignalNewCommits && sig != gh.SignalReRequested {
+			continue
+		}
+		if prev, ok := latest[u]; !ok || !r.TS.Before(prev.TS) {
+			latest[u] = r
+		}
+	}
+	var rows []Row
+	for u, r := range latest {
+		claimed[u] = true
+		f := facts{pr: lookupPR(in.GitHub, u), queued: queued[u]}
+		col, detail, mark := decide(f)
+		title := r.Title
+		if title == "" {
+			title = shortID(r.SessionID)
+		}
+		rows = append(rows, Row{
+			Column: col, SessionID: r.SessionID, Closed: &r,
+			Title: title, Detail: detail, PR: f.pr, CWD: r.CWD, Mark: mark,
+		})
+	}
+	return rows
+}
+
+// tablessRows shows PRs not linked to any row: the review queue, and reviewed
+// PRs with new commits, a re-request or waiting on the author.
+func tablessRows(in Input, claimed, queued map[string]bool) []Row {
+	urls := append([]string(nil), in.GitHub.Queue...)
+	for u, pr := range in.GitHub.PRs {
+		switch gh.Classify(pr) {
+		case gh.SignalNewCommits, gh.SignalReRequested, gh.SignalWaitingAuthor:
+			urls = append(urls, u)
+		}
+	}
+	var rows []Row
+	for _, u := range urls {
+		if claimed[u] {
+			continue
+		}
+		claimed[u] = true
+		f := facts{pr: lookupPR(in.GitHub, u), queued: queued[u]}
+		col, detail, mark := decide(f)
+		title := u
+		if f.pr != nil && f.pr.Number > 0 {
+			title = fmt.Sprintf("review #%d", f.pr.Number)
+		}
+		rows = append(rows, Row{Column: col, Title: title, Detail: detail, PR: f.pr, Mark: mark})
+	}
+	return rows
+}
+
+// lookupPR returns the snapshot's PR for url, a stub with only the URL parts
+// when the snapshot lacks it, or nil when url is empty.
+func lookupPR(snap gh.Snapshot, url string) *gh.PR {
+	if url == "" {
+		return nil
+	}
+	if pr, ok := snap.PRs[url]; ok {
+		if pr.URL == "" {
+			pr.URL = url
+		}
+		return &pr
+	}
+	return &gh.PR{URL: url, Repo: prRepo(url), Number: prNumber(url)}
+}
+
+func sortRows(rows []Row) {
+	key := func(r Row) string {
+		u := ""
+		if r.PR != nil {
+			u = r.PR.URL
+		}
+		return r.SessionID + "\x00" + u
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Column != b.Column {
+			return a.Column < b.Column
+		}
+		if az, bz := a.Since.IsZero(), b.Since.IsZero(); az != bz {
+			return bz
+		}
+		if !a.Since.Equal(b.Since) {
+			if a.Column == NeedsYou {
+				return a.Since.Before(b.Since)
+			}
+			return a.Since.After(b.Since)
+		}
+		return key(a) < key(b)
+	})
+}

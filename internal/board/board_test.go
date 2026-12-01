@@ -1,0 +1,397 @@
+package board
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/events"
+	"github.com/itochan/bopeep/internal/gh"
+	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/transcript"
+)
+
+var t0 = time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+
+const (
+	pr7URL = "https://github.com/example/app/pull/7"
+	pr9URL = "https://github.com/example/app/pull/9"
+)
+
+func pane(sid string, st mux.Status, label string) mux.Pane {
+	return mux.Pane{
+		PaneID: "p-" + sid, TabID: "t-" + sid, WorkspaceID: "w1",
+		CWD: "/work/example/app", TabLabel: label, SessionID: sid, Status: st,
+	}
+}
+
+func ev(sid, name string, sec int) events.Event {
+	return events.Event{TS: t0.Add(time.Duration(sec) * time.Second), Event: name, SessionID: sid}
+}
+
+func withText(e events.Event, text string) events.Event { e.Text = text; return e }
+
+func withLink(e events.Event, link string) events.Event { e.Link = link; return e }
+
+func pr7(state, author, head string, review *gh.Review, requested bool) gh.PR {
+	return gh.PR{
+		URL: pr7URL, Repo: "example/app", Number: 7, Author: author, State: state,
+		HeadOID: head, MyReview: review, RequestedMe: requested,
+	}
+}
+
+type summary struct {
+	Title  string
+	Column Column
+	Detail string
+	Closed bool
+}
+
+func summarize(rows []Row) []summary {
+	out := []summary{}
+	for _, r := range rows {
+		out = append(out, summary{r.Title, r.Column, r.Detail, r.Closed != nil})
+	}
+	return out
+}
+
+func TestCompute(t *testing.T) {
+	link7 := withLink(ev("s1", events.EventLink, 1), pr7URL)
+	reviewed := &gh.Review{State: "COMMENTED", CommitOID: "aaa"}
+	tests := []struct {
+		name string
+		in   Input
+		want []summary
+	}{
+		{
+			name: "1 herdr blocked",
+			in:   Input{Panes: []mux.Pane{pane("s1", mux.StatusBlocked, "api")}},
+			want: []summary{{"api", NeedsYou, "blocked", false}},
+		},
+		{
+			name: "2 ask without later prompt",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {withText(ev("s1", events.EventAsk, 1), "x?")}},
+			},
+			want: []summary{{"api", NeedsYou, "ask: x?", false}},
+		},
+		{
+			name: "3 ask answered by a prompt",
+			in: Input{
+				Panes: []mux.Pane{pane("s1", mux.StatusUnknown, "api")},
+				Events: map[string][]events.Event{"s1": {
+					withText(ev("s1", events.EventAsk, 1), "x?"),
+					ev("s1", "UserPromptSubmit", 2),
+				}},
+			},
+			want: []summary{{"api", Working, "working", false}},
+		},
+		{
+			name: "4 working beats merged PR",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusWorking, "api")},
+				Events: map[string][]events.Event{"s1": {link7}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("MERGED", "bob", "aaa", nil, false)}},
+			},
+			want: []summary{{"api", Working, "working", false}},
+		},
+		{
+			name: "5 idle with merged PR",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {link7}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("MERGED", "bob", "aaa", nil, false)}},
+			},
+			want: []summary{{"api", Cleanup, "#7 merged", false}},
+		},
+		{
+			name: "6a idle with new commits",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {link7}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "bbb", reviewed, false)}},
+			},
+			want: []summary{{"api", NeedsYou, "#7 新しいコミット", false}},
+		},
+		{
+			name: "6b idle with re-request",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {link7}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "aaa", reviewed, true)}},
+			},
+			want: []summary{{"api", NeedsYou, "#7 再依頼", false}},
+		},
+		{
+			name: "7 PR only in the queue",
+			in: Input{GitHub: gh.Snapshot{
+				Queue: []string{pr9URL},
+				PRs:   map[string]gh.PR{pr9URL: {URL: pr9URL, Repo: "example/app", Number: 9, State: "OPEN"}},
+			}},
+			want: []summary{{"review #9", NeedsYou, "review #9（未着手）", false}},
+		},
+		{
+			name: "8 herdr done",
+			in:   Input{Panes: []mux.Pane{pane("s1", mux.StatusDone, "api")}},
+			want: []summary{{"api", NeedsYou, "done", false}},
+		},
+		{
+			name: "9 wait on alice",
+			in: Input{
+				Panes: []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {func() events.Event {
+					e := withText(ev("s1", events.EventWait, 1), "fix")
+					e.On = "alice"
+					return e
+				}()}},
+			},
+			want: []summary{{"api", WaitingOnOthers, "alice: fix", false}},
+		},
+		{
+			name: "10 waiting on author bob",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {link7}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{
+					pr7URL: pr7("OPEN", "bob", "aaa", &gh.Review{State: "CHANGES_REQUESTED", CommitOID: "aaa"}, false),
+				}},
+			},
+			want: []summary{{"api", WaitingOnOthers, "bob: 修正", false}},
+		},
+		{
+			name: "11 nothing",
+			in:   Input{Panes: []mux.Pane{pane("s1", mux.StatusUnknown, "api")}},
+			want: []summary{{"api", Idle, "", false}},
+		},
+		{
+			name: "12 unknown status, last event Stop",
+			in: Input{
+				Panes: []mux.Pane{pane("s1", mux.StatusUnknown, "api")},
+				Events: map[string][]events.Event{"s1": {
+					ev("s1", "SessionStart", 1), ev("s1", "UserPromptSubmit", 2), ev("s1", "Stop", 3),
+				}},
+			},
+			want: []summary{{"api", Idle, "", false}},
+		},
+		{
+			name: "13 old session in the same pane is hidden",
+			in: Input{
+				Panes: []mux.Pane{pane("s2", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{
+					"s1": {
+						withText(ev("s1", events.EventTitle, 1), "old"),
+						withText(ev("s1", events.EventAsk, 2), "x?"),
+					},
+					"s2": {ev("s2", "SessionStart", 3)},
+				},
+			},
+			want: []summary{{"api", Idle, "", false}},
+		},
+		{
+			name: "14 closed session PR has new commits",
+			in: Input{
+				Closed: []closed.Record{{TS: t0, SessionID: "s0", CWD: "/work/example/app", Title: "old work", PRURL: pr7URL}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "bbb", reviewed, false)}},
+			},
+			want: []summary{{"old work", NeedsYou, "#7 新しいコミット", true}},
+		},
+		{
+			name: "15 PR linked to a session gets no tabless row",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {link7}},
+				GitHub: gh.Snapshot{
+					Queue: []string{pr7URL},
+					PRs:   map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "aaa", nil, true)},
+				},
+			},
+			want: []summary{{"api", Idle, "", false}},
+		},
+		{
+			name: "closed PR",
+			in: Input{
+				Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+				Events: map[string][]events.Event{"s1": {link7}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("CLOSED", "bob", "aaa", nil, false)}},
+			},
+			want: []summary{{"api", Cleanup, "#7 closed", false}},
+		},
+		{
+			name: "queued PR missing from the snapshot",
+			in:   Input{GitHub: gh.Snapshot{Queue: []string{pr9URL}}},
+			want: []summary{{"review #9", NeedsYou, "review #9（未着手）", false}},
+		},
+		{
+			name: "closed session back in a pane shows only its session row",
+			in: Input{
+				Panes:  []mux.Pane{pane("s0", mux.StatusIdle, "api")},
+				Closed: []closed.Record{{TS: t0, SessionID: "s0", Title: "old work", PRURL: pr7URL}},
+				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "bbb", reviewed, false)}},
+			},
+			want: []summary{{"review #7", NeedsYou, "#7 新しいコミット", false}, {"api", Idle, "", false}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := summarize(Compute(tt.in))
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Compute =\n  %+v\nwant\n  %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestComputeRowFields(t *testing.T) {
+	in := Input{
+		Panes: []mux.Pane{pane("s1", mux.StatusUnknown, "api")},
+		Events: map[string][]events.Event{"s1": {
+			ev("s1", "Stop", 1),
+			ev("s1", "UserPromptSubmit", 5),
+			ev("s1", "PostToolUse", 9),
+			withLink(ev("s1", events.EventLink, 10), "example/app#7"),
+		}},
+		GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "aaa", nil, false)}},
+	}
+	rows := Compute(in)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	r := rows[0]
+	if r.SessionID != "s1" || r.Pane == nil || r.Pane.PaneID != "p-s1" || r.CWD != "/work/example/app" {
+		t.Errorf("identity = %q %+v %q", r.SessionID, r.Pane, r.CWD)
+	}
+	// Working since the prompt, not since the later PostToolUse.
+	if want := t0.Add(5 * time.Second); !r.Since.Equal(want) {
+		t.Errorf("Since = %v, want %v", r.Since, want)
+	}
+	if r.PR == nil || r.PR.URL != pr7URL {
+		t.Errorf("PR = %+v, want %s", r.PR, pr7URL)
+	}
+	if r.Mark != "●" {
+		t.Errorf("Mark = %q, want ●", r.Mark)
+	}
+}
+
+func TestHerdrSinceIsLatestEvent(t *testing.T) {
+	in := Input{
+		Panes:  []mux.Pane{pane("s1", mux.StatusBlocked, "api")},
+		Events: map[string][]events.Event{"s1": {ev("s1", "UserPromptSubmit", 1), ev("s1", "PostToolUse", 4)}},
+	}
+	if got, want := Compute(in)[0].Since, t0.Add(4*time.Second); !got.Equal(want) {
+		t.Errorf("Since = %v, want %v", got, want)
+	}
+}
+
+func TestIssueLinkIsDisplayOnly(t *testing.T) {
+	issue := "https://github.com/example/app/issues/3"
+	in := Input{
+		Panes:  []mux.Pane{pane("s1", mux.StatusIdle, "api")},
+		Events: map[string][]events.Event{"s1": {withLink(ev("s1", events.EventLink, 1), issue)}},
+	}
+	rows := Compute(in)
+	if rows[0].PR != nil || rows[0].Detail != issue {
+		t.Errorf("row = %+v, want PR nil and Detail %q", rows[0], issue)
+	}
+	if got := LinkedPRs(in); len(got) != 0 {
+		t.Errorf("LinkedPRs = %v, want none", got)
+	}
+}
+
+func TestTitlePriority(t *testing.T) {
+	long := strings.Repeat("あ", 45)
+	title := withText(ev("s1", events.EventTitle, 1), "from title")
+	full := transcript.Info{CustomTitle: "custom", AITitle: "ai", LastPrompt: "prompt"}
+	tests := []struct {
+		name  string
+		label string
+		evs   []events.Event
+		tr    transcript.Info
+		want  string
+	}{
+		{"bopeep title first", "tab", []events.Event{title}, full, "from title"},
+		{"custom-title", "tab", nil, full, "custom"},
+		{"tab label", "tab", nil, transcript.Info{AITitle: "ai", LastPrompt: "prompt"}, "tab"},
+		{"numeric tab label skipped", "12", nil, transcript.Info{AITitle: "ai", LastPrompt: "prompt"}, "ai"},
+		{"last-prompt", "12", nil, transcript.Info{LastPrompt: "prompt"}, "prompt"},
+		{"last-prompt cut at 40 runes", "", nil, transcript.Info{LastPrompt: long}, strings.Repeat("あ", 40)},
+		{"session id fallback", "", nil, transcript.Info{}, "s1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := Input{
+				Panes:       []mux.Pane{pane("s1", mux.StatusIdle, tt.label)},
+				Events:      map[string][]events.Event{"s1": tt.evs},
+				Transcripts: map[string]transcript.Info{"s1": tt.tr},
+			}
+			if got := Compute(in)[0].Title; got != tt.want {
+				t.Errorf("Title = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestOrdering(t *testing.T) {
+	// Herdr-derived Since is the session's latest event, so the event TS sets the order.
+	at := func(sid string, sec int) []events.Event { return []events.Event{ev(sid, "SessionStart", sec)} }
+	in := Input{
+		Panes: []mux.Pane{
+			pane("n-new", mux.StatusBlocked, "n-new"),
+			pane("n-zero", mux.StatusBlocked, "n-zero"),
+			pane("n-old", mux.StatusBlocked, "n-old"),
+			pane("i-old", mux.StatusIdle, "i-old"),
+			pane("i-zero", mux.StatusIdle, "i-zero"),
+			pane("i-new", mux.StatusIdle, "i-new"),
+			pane("w", mux.StatusWorking, "w"),
+		},
+		Events: map[string][]events.Event{
+			"n-new": at("n-new", 30), "n-old": at("n-old", 10),
+			"i-new": at("i-new", 30), "i-old": at("i-old", 10),
+		},
+	}
+	var got []string
+	for _, r := range Compute(in) {
+		got = append(got, r.Title)
+	}
+	want := []string{"n-old", "n-new", "n-zero", "w", "i-new", "i-old", "i-zero"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+}
+
+func TestLinkedPRs(t *testing.T) {
+	in := Input{
+		Panes: []mux.Pane{
+			pane("s1", mux.StatusIdle, "a"),
+			pane("s2", mux.StatusIdle, "b"),
+			pane("s3", mux.StatusIdle, "c"),
+		},
+		Events: map[string][]events.Event{
+			"s1": {withLink(ev("s1", events.EventLink, 1), "example/app#7")},
+			"s3": {withLink(ev("s3", events.EventLink, 1), pr7URL)},
+			"s9": {withLink(ev("s9", events.EventLink, 1), "example/app#99")},
+		},
+		Transcripts: map[string]transcript.Info{"s2": {PRs: []transcript.PRRef{
+			{Repo: "example/app", Number: 1, URL: "https://github.com/example/app/pull/1"},
+			{Repo: "example/app", Number: 9, URL: pr9URL},
+		}}},
+	}
+	want := []string{pr7URL, pr9URL}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, want) {
+		t.Errorf("LinkedPRs = %v, want %v", got, want)
+	}
+}
+
+func TestColumnString(t *testing.T) {
+	want := map[Column]string{
+		NeedsYou: "NEEDS YOU", WaitingOnOthers: "WAITING ON OTHERS", Working: "WORKING",
+		Idle: "IDLE", Cleanup: "CLEANUP",
+	}
+	for c, s := range want {
+		if got := c.String(); got != s {
+			t.Errorf("%d.String() = %q, want %q", c, got, s)
+		}
+	}
+}
