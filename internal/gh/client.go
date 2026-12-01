@@ -147,7 +147,9 @@ func (c Client) View(ctx context.Context, url, me string) (PR, error) {
 	if m := prURLRe.FindStringSubmatch(url); m != nil {
 		pr.Repo = m[1] + "/" + m[2]
 	}
-	if me == "" {
+	// On the viewer's own PR, their reviews are replies to review threads and
+	// not reviews of someone else's work.
+	if me == "" || pr.Author == me {
 		return pr, nil
 	}
 	for _, r := range v.LatestReviews {

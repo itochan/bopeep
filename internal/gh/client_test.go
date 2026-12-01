@@ -137,3 +137,28 @@ func TestFetchDedup(t *testing.T) {
 		t.Errorf("views=%d PRs=%d Err=%q", views, len(s.PRs), s.Err)
 	}
 }
+
+func TestViewIgnoresSelfReviewOnOwnPR(t *testing.T) {
+	// The author replying to review threads leaves a COMMENTED review by the
+	// author; that is not the viewer reviewing someone else's work.
+	f := &fakeRunner{fn: func([]string) ([]byte, error) {
+		return []byte(`{"url":"https://github.com/example/app/pull/9","number":9,"state":"OPEN",` +
+			`"author":{"login":"alice"},"headRefOid":"head2",` +
+			`"latestReviews":[{"author":{"login":"alice"},"state":"COMMENTED","commit":{"oid":"head1"}}],` +
+			`"reviewRequests":[{"__typename":"User","login":"alice"}]}`), nil
+	}}
+	pr, err := Client{Run: f.run}.View(context.Background(), "https://github.com/example/app/pull/9", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.MyReview != nil || pr.RequestedMe {
+		t.Errorf("own PR: MyReview=%+v RequestedMe=%v, want nil/false", pr.MyReview, pr.RequestedMe)
+	}
+	if got := Classify(pr); got != SignalNone {
+		t.Errorf("Classify(own open PR) = %v, want SignalNone", got)
+	}
+	pr.State = "MERGED"
+	if got := Classify(pr); got != SignalMergedOrClosed {
+		t.Errorf("Classify(own merged PR) = %v, want SignalMergedOrClosed", got)
+	}
+}
