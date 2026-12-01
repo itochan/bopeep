@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/itochan/bopeep/internal/board"
+	"github.com/itochan/bopeep/internal/shell"
 )
 
 const (
@@ -156,9 +157,9 @@ func detailLines(r board.Row, prErr string) []string {
 		out = append(out, "  gh: "+firstRunes(clean(prErr), errWidth))
 	}
 	if r.Closed != nil && r.SessionID != "" {
-		cmd := "claude --resume " + r.SessionID
+		cmd := "claude --resume " + shell.Quote(r.SessionID)
 		if r.CWD != "" {
-			cmd = "cd " + r.CWD + " && " + cmd
+			cmd = "cd " + shell.Quote(r.CWD) + " && " + cmd
 		}
 		out = append(out, "  "+cmd)
 	}

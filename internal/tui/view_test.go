@@ -249,3 +249,16 @@ func TestAgentTextCannotInjectEscapes(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeQuotesCWD(t *testing.T) {
+	recs := []closed.Record{{TS: t0, SessionID: "s9", CWD: "/work/example/bob's app", Title: "closed work", PRURL: pr42URL}}
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 120, Height: 20},
+		localMsg{closed: recs},
+		cacheMsg{snap: snapshot(t0, nil, newCommitsPR(42))},
+	)
+	want := `cd '/work/example/bob'\''s app' && claude --resume s9`
+	if out := render(m); !strings.Contains(out, want) {
+		t.Errorf("resume line lacks %q:\n%s", want, out)
+	}
+}
