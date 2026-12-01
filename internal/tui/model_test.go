@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/itochan/bopeep/internal/board"
 	"github.com/itochan/bopeep/internal/closed"
@@ -504,7 +505,7 @@ func TestTUIWorktreePrompt(t *testing.T) {
 			calls = nil
 			m, cmd := send(t, New(d), tea.WindowSizeMsg{Width: 120, Height: 20}).Update(closeMsg{row: row})
 			m = send(t, m, runAll(cmd)...)
-			want := "Remove worktree " + wt + "? (y/N)"
+			want := "Remove worktree?\n" + wt + "\n"
 			if out := render(m); !strings.Contains(out, want) {
 				t.Fatalf("view lacks %q:\n%s", want, out)
 			}
@@ -562,9 +563,9 @@ func TestTUIWorktreePromptWarnsIgnored(t *testing.T) {
 		ignored string
 		want    string
 	}{
-		{"none", "", "Remove worktree " + wt + "? (y/N)"},
-		{"one", "!! .env\n", "Remove worktree " + wt + "? 1 ignored file (e.g. .env) will be deleted. (y/N)"},
-		{"several", "!! .env\n!! node_modules/\n!! debug.log\n", "Remove worktree " + wt + "? 3 ignored files (e.g. .env) will be deleted. (y/N)"},
+		{"none", "", "Remove worktree?\n" + wt + "\n\ny remove  any other key keep"},
+		{"one", "!! .env\n", "Remove worktree?\n" + wt + "\n1 ignored entry (e.g. .env) will be deleted.\n\ny remove  any other key keep"},
+		{"several", "!! .env\n!! node_modules/\n!! debug.log\n", "Remove worktree?\n" + wt + "\n3 ignored entries (e.g. .env) will be deleted.\n\ny remove  any other key keep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := testDeps(t, &mux.Fake{})
@@ -699,5 +700,82 @@ func TestNewPaneSessionReloadsLocal(t *testing.T) {
 	m = send(t, m, runAll(cmd)...)
 	if out := render(m); !strings.Contains(out, "from transcript") {
 		t.Errorf("title from the transcript of a session without events not shown:\n%s", out)
+	}
+}
+
+func TestTUIWorktreePromptKeepsWarningOnNarrowScreen(t *testing.T) {
+	wt := "/work/example/" + strings.Repeat("very-long-worktree-name-", 6) + "app"
+	d := testDeps(t, &mux.Fake{})
+	d.Git = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch {
+		case slices.Contains(args, "--git-dir"):
+			return []byte("/work/example/app/.git/worktrees/x\n"), nil
+		case slices.Contains(args, "--git-common-dir"):
+			return []byte("/work/example/app/.git\n"), nil
+		case slices.Contains(args, "--ignored"):
+			return []byte("!! .env\n!! node_modules/\n!! debug.log\n"), nil
+		}
+		return nil, nil
+	}
+	row := board.Row{SessionID: "s1", Title: "work", CWD: wt, PR: &gh.PR{URL: pr42URL, State: "MERGED"}}
+	m, cmd := send(t, New(d), tea.WindowSizeMsg{Width: 80, Height: 20}).Update(closeMsg{row: row})
+	m = send(t, m, runAll(cmd)...)
+	lines := strings.Split(render(m), "\n")
+	for _, want := range []string{"3 ignored entries (e.g. .env) will be deleted.", "y remove  any other key keep"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("prompt lacks the line %q in full:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > 80 {
+			t.Errorf("line wider than 80 (%d): %q", w, l)
+		}
+	}
+}
+
+func TestTUIWorktreeInUseByAnotherPane(t *testing.T) {
+	const wt = "/work/example/app-feature"
+	for _, tc := range []struct {
+		name   string
+		cwd    string
+		offers bool
+	}{
+		{"same dir", wt, false},
+		{"subdir", wt + "/internal", false},
+		{"sibling with prefix", wt + "-2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closedPane := testPane("s1", mux.StatusIdle, "work")
+			closedPane.CWD = wt
+			other := testPane("s2", mux.StatusIdle, "other")
+			other.CWD = tc.cwd
+			fake := &mux.Fake{PanesVal: []mux.Pane{closedPane, other}}
+			d := testDeps(t, fake)
+			d.Git = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch {
+				case slices.Contains(args, "--git-dir"):
+					return []byte("/work/example/app/.git/worktrees/app-feature\n"), nil
+				case slices.Contains(args, "--git-common-dir"):
+					return []byte("/work/example/app/.git\n"), nil
+				}
+				return nil, nil
+			}
+			row := board.Row{SessionID: "s1", Title: "work", CWD: wt, Pane: &closedPane, PR: &gh.PR{URL: pr42URL, State: "MERGED"}}
+			m := send(t, New(d), tea.WindowSizeMsg{Width: 120, Height: 20}, panesMsg{panes: fake.PanesVal})
+			m, cmd := m.Update(closeMsg{row: row})
+			// Only the worktree check: the pane reload would drop the closed pane.
+			for _, msg := range runAll(cmd) {
+				if wm, ok := msg.(worktreeMsg); ok {
+					m = send(t, m, wm)
+				}
+			}
+			out := render(m)
+			if offered := strings.Contains(out, "Remove worktree?"); offered != tc.offers {
+				t.Fatalf("offered removal = %v, want %v:\n%s", offered, tc.offers, out)
+			}
+			if !tc.offers && !strings.Contains(out, "worktree kept: in use by another session") {
+				t.Errorf("view lacks the in-use notice:\n%s", out)
+			}
+		})
 	}
 }

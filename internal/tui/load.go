@@ -71,6 +71,7 @@ type (
 	}
 	worktreeMsg struct {
 		title   string // of the closed session
+		paneID  string // of the closed session, empty without a pane
 		path    string
 		ok      bool
 		reason  string
@@ -256,6 +257,9 @@ func checkWorktree(run execx.Runner, row board.Row) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 		defer cancel()
 		msg := worktreeMsg{title: row.Title, path: row.CWD}
+		if row.Pane != nil {
+			msg.paneID = row.Pane.PaneID
+		}
 		msg.ok, msg.reason = closer.WorktreeRemovable(ctx, run, row.CWD, row.PR)
 		if !msg.ok {
 			return msg

@@ -4,7 +4,9 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -241,6 +243,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = tea.Batch(cmds...)
 	case worktreeMsg:
 		switch {
+		case msg.ok && m.worktreeInUse(msg.path, msg.paneID):
+			m.setNotice(closedNotice(msg.title) + "; worktree kept: in use by another session")
 		case msg.ok:
 			m.remove = &removeAsk{path: msg.path, ignored: msg.ignored}
 		case msg.reason != closer.ReasonNotGit && msg.reason != closer.ReasonNotLinked:
@@ -319,6 +323,22 @@ func (m model) startCheck() (tea.Model, tea.Cmd) {
 func (m *model) startClose(row board.Row) tea.Cmd {
 	m.closing = true
 	return closeTab(m.d.Mux, m.d.StateDir, row, m.now)
+}
+
+// worktreeInUse reports whether a pane other than closedPane works in path or
+// below it.
+func (m model) worktreeInUse(path, closedPane string) bool {
+	path = filepath.Clean(path)
+	for _, p := range m.panes {
+		if p.PaneID == closedPane || p.CWD == "" {
+			continue
+		}
+		cwd := filepath.Clean(p.CWD)
+		if cwd == path || strings.HasPrefix(cwd, path+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func closedNotice(title string) string {
