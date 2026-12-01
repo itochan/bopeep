@@ -32,7 +32,7 @@ commands:
 	"\ttitle <text>\treport what this session is doing\n" +
 	"\task <text>\treport a question for the human\n" +
 	"\twait --on <who> <text>\treport that the next move is someone else's\n" +
-	"\tlink <ref>\treport the PR or issue (URL or owner/repo#N) this session is tied to\n"
+	"\tlink <ref>\treport the PR or issue this session is tied to (URL, or owner/repo#N for a PR)\n"
 
 func main() {
 	os.Exit(run(os.Args, os.Stdin, os.Stdout, os.Stderr))

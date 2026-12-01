@@ -109,7 +109,7 @@ const guide = `bopeep tracks this session on a board. Report state with these co
 - bopeep title "<what this session is doing>"  — once the task is clear, and when it changes.
 - bopeep ask "<question>"                       — when you need a decision from the human. Ask in chat as usual too.
 - bopeep wait --on <who> "<what>"               — when the next move belongs to someone else (e.g. --on alice "fix review comments").
-- bopeep link <PR or issue URL | owner/repo#N>  — when this session is tied to a PR or issue.
+- bopeep link <PR or issue URL | owner/repo#N>  — when this session is tied to a PR or issue. owner/repo#N means a pull request; for an issue, pass its full URL.
 ask and wait are cleared automatically when the human sends the next prompt.`
 
 // Guide returns the text injected into the session on SessionStart.

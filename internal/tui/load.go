@@ -260,7 +260,7 @@ func removeWorktree(run execx.Runner, path string) tea.Cmd {
 // mergeSnapshots overlays a failed fetch's partial results on the last good
 // snapshot. FetchedAt stays the good one's so the footer shows the cache age.
 func mergeSnapshots(good, failed gh.Snapshot) gh.Snapshot {
-	out := gh.Snapshot{FetchedAt: good.FetchedAt, Queue: good.Queue, Err: failed.Err}
+	out := gh.Snapshot{FetchedAt: good.FetchedAt, Queue: good.Queue, Err: failed.Err, PRErrs: failed.PRErrs}
 	out.PRs = make(map[string]gh.PR, len(good.PRs)+len(failed.PRs))
 	for u, pr := range good.PRs {
 		out.PRs[u] = pr

@@ -80,6 +80,9 @@ bopeep wait --on alice "fix review comments"
 bopeep link example/app#123
 ```
 
+`link` takes a pull request or issue URL, or `owner/repo#N` for a pull
+request. To link an issue, pass its full URL.
+
 `ask` and `wait` clear themselves when you send the next prompt.
 
 ## Columns

@@ -613,3 +613,27 @@ func TestTUIWorktreeIgnoredListFails(t *testing.T) {
 		t.Errorf("view lacks the kept notice:\n%s", out)
 	}
 }
+
+func TestFetchWithPRErrorSavesCacheAndShowsIt(t *testing.T) {
+	d := testDeps(t, nil)
+	m := New(d)
+	snap := snapshot(t0, []string{pr42URL})
+	snap.PRErrs = map[string]string{pr42URL: "Could not resolve to a PullRequest"}
+	m, cmd := m.Update(fetchMsg{snap: snap})
+	m = send(t, m, runCmd(cmd))
+
+	got, err := gh.LoadCache(d.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.FetchedAt.Equal(t0) || got.PRErrs[pr42URL] == "" {
+		t.Errorf("saved cache = %+v, want the snapshot with its PR error", got)
+	}
+	out := render(m)
+	if !strings.Contains(out, "gh: ok") {
+		t.Errorf("footer is not ok after a PR view error:\n%s", out)
+	}
+	if !strings.Contains(out, "gh: Could not resolve to a PullRequest") {
+		t.Errorf("detail lacks the PR error:\n%s", out)
+	}
+}

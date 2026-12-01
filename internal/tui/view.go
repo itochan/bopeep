@@ -58,7 +58,12 @@ func (m model) render() string {
 
 	var foot []string
 	if sel >= 0 {
-		for _, l := range detailLines(m.rows[m.cursor]) {
+		r := m.rows[m.cursor]
+		prErr := ""
+		if r.PR != nil {
+			prErr = m.snapshot().PRErrs[r.PR.URL]
+		}
+		for _, l := range detailLines(r, prErr) {
 			foot = append(foot, faintStyle.Render(truncate(l, m.width)))
 		}
 	}
@@ -133,8 +138,9 @@ func (m model) rowLine(r board.Row, selected bool) string {
 }
 
 // detailLines describes the selected row: where it runs, its PR, its session,
-// and for a closed session how to resume it.
-func detailLines(r board.Row) []string {
+// why its PR could not be fetched (prErr), and for a closed session how to
+// resume it.
+func detailLines(r board.Row, prErr string) []string {
 	var parts []string
 	for _, s := range []string{r.CWD, prURLOf(r), r.SessionID} {
 		if s != "" {
@@ -144,6 +150,9 @@ func detailLines(r board.Row) []string {
 	var out []string
 	if len(parts) > 0 {
 		out = append(out, "  "+strings.Join(parts, "  "))
+	}
+	if prErr != "" {
+		out = append(out, "  gh: "+firstRunes(clean(prErr), errWidth))
 	}
 	if r.Closed != nil && r.SessionID != "" {
 		cmd := "claude --resume " + r.SessionID
