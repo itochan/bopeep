@@ -46,11 +46,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[1] {
 	case "hook":
+		// A hook must never fail or disturb Claude Code, so a missing event
+		// name or state directory is ignored silently.
 		if len(args) < 3 {
-			_, _ = fmt.Fprint(stderr, "bopeep: hook requires an event name\n\n"+usage)
-			return 2
+			return 0
 		}
-		env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: paths.StateDir(os.Getenv)}
+		dir, err := paths.StateDir(os.Getenv)
+		if err != nil {
+			return 0
+		}
+		env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: dir}
 		return hook.Run(args[2], stdin, stdout, env)
 	case "hooks":
 		return runHooks(stdout, stderr)
@@ -64,8 +69,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func runTUI(stderr io.Writer) int {
+	dir, err := paths.StateDir(os.Getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
 	d := tui.Deps{
-		StateDir: paths.StateDir(os.Getenv),
+		StateDir: dir,
 		Mux:      detect.Detect(os.Getenv, execx.OS),
 		GH:       gh.Client{Run: execx.OS},
 		Now:      time.Now,
@@ -111,7 +121,12 @@ func runHooks(stdout, stderr io.Writer) int {
 // runReport handles the self-report commands. Unlike the hook, failures are
 // shown to the caller and exit 1.
 func runReport(cmd string, args []string, stderr io.Writer) int {
-	env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: paths.StateDir(os.Getenv)}
+	dir, err := paths.StateDir(os.Getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
+	env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: dir}
 	if err := dispatchReport(cmd, args, env); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1

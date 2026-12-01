@@ -8,11 +8,19 @@ import (
 )
 
 func TestRunUsage(t *testing.T) {
-	for _, args := range [][]string{{"bopeep"}, {"bopeep", "nope"}, {"bopeep", "hook"}} {
+	for _, args := range [][]string{{"bopeep"}, {"bopeep", "nope"}} {
 		var stderr bytes.Buffer
 		if code := run(args, strings.NewReader(""), &bytes.Buffer{}, &stderr); code != 2 || stderr.Len() == 0 {
 			t.Errorf("args=%v code=%d stderr=%q", args, code, stderr.String())
 		}
+	}
+}
+
+func TestRunHookWithoutEventIsSilent(t *testing.T) {
+	// A hook must never fail Claude Code, even when misconfigured.
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"bopeep", "hook"}, strings.NewReader(`{"session_id":"s1"}`), &stdout, &stderr); code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Errorf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
 
