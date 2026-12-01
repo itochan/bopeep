@@ -72,6 +72,9 @@ func runTUI(stderr io.Writer) int {
 		OpenURL:  openPR,
 		Git:      execx.OS,
 	}
+	if home, err := os.UserHomeDir(); err == nil {
+		d.ProjectsDir = filepath.Join(home, ".claude", "projects")
+	}
 	if err := tui.Run(d); err != nil {
 		_, _ = fmt.Fprintf(stderr, "bopeep: tui: %v\n", err)
 		return 1

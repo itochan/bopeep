@@ -70,6 +70,7 @@ type Input struct {
 }
 
 type session struct {
+	id    string // empty when neither the pane nor any event names one
 	pane  mux.Pane
 	evs   []events.Event
 	prURL string
@@ -77,19 +78,50 @@ type session struct {
 }
 
 // sessions returns the sessions to show: those running in a pane, once each.
+// A pane that does not report its session id (tmux never does) gets the
+// session of the newest event recorded in that pane, like
+// report.ResolveSession; a pane with neither is still shown, without a
+// session.
 func sessions(in Input) []session {
 	seen := map[string]bool{}
 	var out []session
 	for _, p := range in.Panes {
-		if p.SessionID == "" || seen[p.SessionID] {
-			continue
+		id := p.SessionID
+		if id == "" {
+			id = sessionInPane(in.Events, p.PaneID)
 		}
-		seen[p.SessionID] = true
-		evs := in.Events[p.SessionID]
-		pr, issue := linkOf(evs, in.Transcripts[p.SessionID])
-		out = append(out, session{pane: p, evs: evs, prURL: pr, issue: issue})
+		if id != "" {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+		}
+		evs := in.Events[id]
+		pr, issue := linkOf(evs, in.Transcripts[id])
+		out = append(out, session{id: id, pane: p, evs: evs, prURL: pr, issue: issue})
 	}
 	return out
+}
+
+// sessionInPane returns the session of the newest event recorded in paneID,
+// or "".
+func sessionInPane(all map[string][]events.Event, paneID string) string {
+	if paneID == "" {
+		return ""
+	}
+	var best events.Event
+	found := false
+	for _, evs := range all {
+		for _, ev := range evs {
+			if ev.Pane == nil || ev.Pane.PaneID != paneID {
+				continue
+			}
+			if !found || ev.TS.After(best.TS) || (ev.TS.Equal(best.TS) && ev.SessionID > best.SessionID) {
+				best, found = ev, true
+			}
+		}
+	}
+	return best.SessionID
 }
 
 // LinkedPRs returns the PR URLs linked to the shown sessions, deduplicated and
@@ -116,7 +148,9 @@ func Compute(in Input) []Row {
 
 	for _, s := range sessions(in) {
 		rows = append(rows, sessionRow(in, s))
-		shown[s.pane.SessionID] = true
+		if s.id != "" {
+			shown[s.id] = true
+		}
 		if s.prURL != "" {
 			claimed[s.prURL] = true
 		}
@@ -151,8 +185,8 @@ func sessionRow(in Input, s session) Row {
 		cwd = s.evs[i].CWD
 	}
 	return Row{
-		Column: col, SessionID: p.SessionID, Pane: &p,
-		Title:  sessionTitle(p, s.evs, in.Transcripts[p.SessionID]),
+		Column: col, SessionID: s.id, Pane: &p,
+		Title:  sessionTitle(s.id, p, s.evs, in.Transcripts[s.id]),
 		Detail: detail, Since: since, PR: f.pr, CWD: cwd, Mark: mark,
 	}
 }
@@ -239,11 +273,14 @@ func lookupPR(snap gh.Snapshot, url string) *gh.PR {
 
 func sortRows(rows []Row) {
 	key := func(r Row) string {
-		u := ""
+		u, p := "", ""
 		if r.PR != nil {
 			u = r.PR.URL
 		}
-		return r.SessionID + "\x00" + u
+		if r.Pane != nil {
+			p = r.Pane.PaneID
+		}
+		return r.SessionID + "\x00" + u + "\x00" + p
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]

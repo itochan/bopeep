@@ -345,7 +345,7 @@ func TestLoadLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg, ok := loadLocal(dir, transcript.NewReader(), 3)().(localMsg)
+	msg, ok := loadLocal(dir, "", nil, transcript.NewReader(), 3)().(localMsg)
 	if !ok {
 		t.Fatal("loadLocal did not return a localMsg")
 	}
@@ -635,5 +635,69 @@ func TestFetchWithPRErrorSavesCacheAndShowsIt(t *testing.T) {
 	}
 	if !strings.Contains(out, "gh: Could not resolve to a PullRequest") {
 		t.Errorf("detail lacks the PR error:\n%s", out)
+	}
+}
+
+func TestSelectionStaysOnPaneWithoutSession(t *testing.T) {
+	a, b := testPane("", mux.StatusIdle, "first"), testPane("", mux.StatusIdle, "second")
+	a.PaneID, b.PaneID = "pa", "pb"
+	fake := &mux.Fake{PanesVal: []mux.Pane{a, b}}
+	m := send(t, New(testDeps(t, fake)), panesMsg{panes: fake.PanesVal}, keyPress("j"))
+	want := m.(model).selected().Pane.PaneID
+	m = send(t, m, panesMsg{seq: 1, panes: fake.PanesVal})
+	if got := m.(model).selected().Pane.PaneID; got != want {
+		t.Errorf("selection moved from %s to %s on reload", want, got)
+	}
+}
+
+func TestLoadLocalFindsTranscriptOfLiveSessionWithoutEvents(t *testing.T) {
+	state, projects := t.TempDir(), t.TempDir()
+	write := func(sid, title string) {
+		t.Helper()
+		dir := filepath.Join(projects, "-work-example-app")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"custom-title","customTitle":"` + title + `"}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("s1", "live without events")
+	write("s2", "not in a pane")
+
+	msg := loadLocal(state, projects, []string{"s1", "s3"}, transcript.NewReader(), 1)().(localMsg)
+	if msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	if got := msg.transcripts["s1"].CustomTitle; got != "live without events" {
+		t.Errorf("s1 title = %q", got)
+	}
+	if _, ok := msg.transcripts["s2"]; ok {
+		t.Error("looked up the transcript of a session that is not in a pane")
+	}
+	if _, ok := msg.transcripts["s3"]; ok {
+		t.Error("s3 has no transcript file but got one")
+	}
+}
+
+func TestNewPaneSessionReloadsLocal(t *testing.T) {
+	projects := t.TempDir()
+	dir := filepath.Join(projects, "-work-example-app")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"custom-title","customTitle":"from transcript"}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &mux.Fake{PanesVal: []mux.Pane{testPane("s1", mux.StatusIdle, "1")}}
+	d := testDeps(t, fake)
+	d.ProjectsDir = projects
+	m := send(t, New(d), localMsg{})
+	m, cmd := m.Update(panesMsg{panes: fake.PanesVal})
+	m = send(t, m, runAll(cmd)...)
+	if out := render(m); !strings.Contains(out, "from transcript") {
+		t.Errorf("title from the transcript of a session without events not shown:\n%s", out)
 	}
 }

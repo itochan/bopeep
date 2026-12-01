@@ -17,8 +17,9 @@ const (
 var digitsRe = regexp.MustCompile(`^[0-9]+$`)
 
 // sessionTitle picks a session's display name in the order of spec §8, falling
-// back to the short session id so a row is never blank.
-func sessionTitle(p mux.Pane, evs []events.Event, tr transcript.Info) string {
+// back to the short session id, or the short pane id for a pane without a
+// known session, so a row is never blank.
+func sessionTitle(id string, p mux.Pane, evs []events.Event, tr transcript.Info) string {
 	if t := lastText(evs, events.EventTitle); t != "" {
 		return t
 	}
@@ -37,7 +38,10 @@ func sessionTitle(p mux.Pane, evs []events.Event, tr transcript.Info) string {
 		}
 		return lp
 	}
-	return shortID(p.SessionID)
+	if id == "" {
+		return shortID(p.PaneID)
+	}
+	return shortID(id)
 }
 
 func shortID(id string) string {

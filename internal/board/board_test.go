@@ -395,3 +395,59 @@ func TestColumnString(t *testing.T) {
 		}
 	}
 }
+
+func TestPaneWithoutSessionIDUsesPaneEvents(t *testing.T) {
+	p := pane("", mux.StatusUnknown, "api")
+	p.PaneID = "%3"
+	onPane := func(e events.Event, paneID string) events.Event {
+		e.Pane = &events.PaneRef{Mux: "tmux", PaneID: paneID}
+		return e
+	}
+	in := Input{
+		Panes: []mux.Pane{p},
+		Events: map[string][]events.Event{
+			// s-old ran in this pane before s-new.
+			"s-old": {onPane(ev("s-old", "SessionStart", 1), "%3")},
+			"s-new": {
+				onPane(ev("s-new", "SessionStart", 5), "%3"),
+				withText(ev("s-new", events.EventAsk, 6), "which db?"),
+				withLink(ev("s-new", events.EventLink, 7), pr7URL),
+			},
+			"s-other": {onPane(ev("s-other", "SessionStart", 9), "%4")},
+		},
+	}
+	rows := Compute(in)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want one", summarize(rows))
+	}
+	r := rows[0]
+	if r.SessionID != "s-new" || r.Pane == nil || r.Pane.PaneID != "%3" {
+		t.Errorf("row = %q pane %+v, want s-new in %%3", r.SessionID, r.Pane)
+	}
+	if r.Column != NeedsYou || r.Detail != "ask: which db?" {
+		t.Errorf("row = %+v, want the session's ask", summarize(rows))
+	}
+	if got := LinkedPRs(in); len(got) != 1 || got[0] != pr7URL {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr7URL)
+	}
+}
+
+func TestPaneWithoutAnySessionIsShown(t *testing.T) {
+	labelled := pane("", mux.StatusWorking, "api")
+	labelled.PaneID, labelled.TabID = "pane-0001-abcdef", "t1"
+	bare := pane("", mux.StatusBlocked, "2")
+	bare.PaneID, bare.TabID = "pane-0002-abcdef", "t2"
+	rows := Compute(Input{Panes: []mux.Pane{labelled, bare}})
+	want := []summary{
+		{"pane-000", NeedsYou, "blocked", false},
+		{"api", Working, "working", false},
+	}
+	if got := summarize(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("rows = %+v, want %+v", got, want)
+	}
+	for _, r := range rows {
+		if r.Pane == nil || r.SessionID != "" {
+			t.Errorf("row %q: Pane=%v SessionID=%q", r.Title, r.Pane, r.SessionID)
+		}
+	}
+}

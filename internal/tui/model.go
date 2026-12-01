@@ -22,14 +22,17 @@ import (
 const noticeFor = 5 * time.Second
 
 // Deps is what the TUI talks to. Mux is nil outside Herdr. Git runs git for
-// the worktree cleanup after a close; nil skips it.
+// the worktree cleanup after a close; nil skips it. ProjectsDir is Claude
+// Code's ~/.claude/projects, where transcripts of sessions without events are
+// looked up; empty skips that.
 type Deps struct {
-	StateDir string
-	Mux      mux.Mux
-	GH       gh.Client
-	Now      func() time.Time
-	OpenURL  func(url string) error
-	Git      execx.Runner
+	StateDir    string
+	ProjectsDir string
+	Mux         mux.Mux
+	GH          gh.Client
+	Now         func() time.Time
+	OpenURL     func(url string) error
+	Git         execx.Runner
 }
 
 type model struct {
@@ -50,6 +53,7 @@ type model struct {
 	panesGot    int
 	localLoaded bool
 	panesLoaded bool
+	liveAsked   map[string]bool // pane session ids given to the last local load
 	eventsSig   time.Time
 	herdrErr    string
 
@@ -106,7 +110,7 @@ func Run(d Deps) error {
 func (m model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		loadCache(m.d.StateDir),
-		loadLocal(m.d.StateDir, m.reader, m.localSeq),
+		loadLocal(m.d.StateDir, m.d.ProjectsDir, nil, m.reader, m.localSeq),
 		loadViewer(m.d.GH),
 		eventsTick(),
 		ghTick(),
@@ -166,6 +170,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.herdrErr, m.panes = "", msg.panes
 		}
 		cmd = m.tryFetch()
+		if m.newLiveSession() {
+			// Its transcript may need looking up (a session without events).
+			cmd = tea.Batch(cmd, m.reloadLocal())
+		}
 
 	case viewerMsg:
 		switch {
@@ -349,7 +357,34 @@ func (m model) refresh() (tea.Model, tea.Cmd) {
 
 func (m *model) reloadLocal() tea.Cmd {
 	m.localSeq++
-	return loadLocal(m.d.StateDir, m.reader, m.localSeq)
+	live := m.liveSessions()
+	m.liveAsked = make(map[string]bool, len(live))
+	for _, id := range live {
+		m.liveAsked[id] = true
+	}
+	return loadLocal(m.d.StateDir, m.d.ProjectsDir, live, m.reader, m.localSeq)
+}
+
+// liveSessions lists the session ids the panes report.
+func (m model) liveSessions() []string {
+	var out []string
+	for _, p := range m.panes {
+		if p.SessionID != "" {
+			out = append(out, p.SessionID)
+		}
+	}
+	return out
+}
+
+// newLiveSession reports whether a pane runs a session the last local load
+// was not told about.
+func (m model) newLiveSession() bool {
+	for _, id := range m.liveSessions() {
+		if !m.liveAsked[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *model) reloadPanes() tea.Cmd {
@@ -402,12 +437,17 @@ func (m *model) recompute() {
 	}
 }
 
+// rowKey identifies a row across recomputes. The pane id tells apart panes
+// without a known session.
 func rowKey(r board.Row) string {
-	u := ""
+	u, p := "", ""
 	if r.PR != nil {
 		u = r.PR.URL
 	}
-	return fmt.Sprintf("%s\x00%s", r.SessionID, u)
+	if r.Pane != nil {
+		p = r.Pane.PaneID
+	}
+	return fmt.Sprintf("%s\x00%s\x00%s", r.SessionID, u, p)
 }
 
 func (m model) selected() board.Row {
