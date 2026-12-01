@@ -49,3 +49,24 @@ func TestSettings(t *testing.T) {
 		t.Errorf("allow = %v", got.Permissions.Allow)
 	}
 }
+
+func TestSettingsQuotesExecutable(t *testing.T) {
+	for exe, want := range map[string]string{
+		"/home/alice smith/bin/bopeep": `'/home/alice smith/bin/bopeep' hook Stop`,
+		"/home/o'neil/bopeep":          `'/home/o'\''neil/bopeep' hook Stop`,
+	} {
+		data, err := Settings(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Hooks map[string][]gotEntry `json:"hooks"`
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if c := got.Hooks["Stop"][0].Hooks[0].Command; c != want {
+			t.Errorf("exe %q: command = %q, want %q", exe, c, want)
+		}
+	}
+}

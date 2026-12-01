@@ -3,6 +3,7 @@ package hook
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 type hookCommand struct {
@@ -36,7 +37,7 @@ func Settings(exe string) ([]byte, error) {
 		}},
 	}
 	for _, ev := range Events {
-		s.Hooks[ev] = []hookEntry{{Hooks: []hookCommand{{Type: "command", Command: exe + " hook " + ev}}}}
+		s.Hooks[ev] = []hookEntry{{Hooks: []hookCommand{{Type: "command", Command: shellQuote(exe) + " hook " + ev}}}}
 	}
 	out, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
@@ -44,3 +45,14 @@ func Settings(exe string) ([]byte, error) {
 	}
 	return append(out, '\n'), nil
 }
+
+// shellQuote single-quotes s for a POSIX shell unless it only contains
+// characters that need no quoting.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, safeChars) == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+const safeChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.+-"

@@ -89,7 +89,6 @@ func paneFromEnv(getenv func(string) string) *events.PaneRef {
 }
 
 // Guide returns the text printed on SessionStart. It is filled in later.
-func Guide(sessionID string) string {
-	_ = sessionID
+func Guide(_ string) string {
 	return ""
 }
