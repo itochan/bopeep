@@ -64,7 +64,7 @@ func (m model) render() string {
 			prErr = m.snapshot().PRErrs[r.PR.URL]
 		}
 		for _, l := range detailLines(r, prErr) {
-			foot = append(foot, faintStyle.Render(truncate(l, m.width)))
+			foot = append(foot, faintStyle.Render(truncate(stripControls(l), m.width)))
 		}
 	}
 	foot = append(foot, m.footer()...)
@@ -242,9 +242,83 @@ func ago(now, t time.Time) string {
 	return "just now"
 }
 
-// clean flattens s to one line.
+// clean makes text from agents, transcripts and tools safe to print: escape
+// sequences and other control characters are removed, so that they cannot
+// drive the terminal, and the rest is flattened to one line.
 func clean(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	return strings.Join(strings.Fields(stripControls(s)), " ")
+}
+
+// stripControls removes ESC sequences (CSI, OSC, DCS, SOS, PM, APC and
+// two-byte escapes), their C1 forms, and every other C0, DEL and C1 control.
+// Tabs and line breaks become spaces.
+func stripControls(s string) string {
+	rs := []rune(s)
+	var b strings.Builder
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			b.WriteRune(' ')
+		case r == 0x1b:
+			i = skipEscape(rs, i)
+		case r == 0x9b: // C1 CSI
+			i = skipCSI(rs, i+1)
+		case r == 0x90 || r == 0x98 || r == 0x9d || r == 0x9e || r == 0x9f: // C1 DCS, SOS, OSC, PM, APC
+			i = skipString(rs, i+1)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// Dropped.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// skipEscape returns the index of the last rune of the escape sequence that
+// starts with the ESC at rs[i].
+func skipEscape(rs []rune, i int) int {
+	if i+1 >= len(rs) {
+		return i
+	}
+	switch rs[i+1] {
+	case '[':
+		return skipCSI(rs, i+2)
+	case ']', 'P', 'X', '^', '_':
+		return skipString(rs, i+2)
+	}
+	// Intermediate bytes, then one final byte.
+	j := i + 1
+	for j < len(rs) && rs[j] >= 0x20 && rs[j] <= 0x2f {
+		j++
+	}
+	if j < len(rs) && (rs[j] < 0x20 || rs[j] == 0x7f) {
+		return j - 1 // a control interrupts the sequence and is handled on its own
+	}
+	return min(j, len(rs)-1)
+}
+
+// skipCSI returns the index of the final byte of a CSI sequence whose
+// parameters start at rs[j].
+func skipCSI(rs []rune, j int) int {
+	for j < len(rs) && (rs[j] < 0x40 || rs[j] > 0x7e) {
+		j++
+	}
+	return min(j, len(rs)-1)
+}
+
+// skipString returns the index of the terminator (BEL, ST or ESC \) of a
+// control string whose body starts at rs[j].
+func skipString(rs []rune, j int) int {
+	for ; j < len(rs); j++ {
+		switch {
+		case rs[j] == 0x07 || rs[j] == 0x9c:
+			return j
+		case rs[j] == 0x1b && j+1 < len(rs) && rs[j+1] == '\\':
+			return j + 1
+		}
+	}
+	return len(rs) - 1
 }
 
 func firstRunes(s string, n int) string {
