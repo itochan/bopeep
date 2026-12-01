@@ -12,7 +12,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/itochan/bopeep/internal/board"
 	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/closer"
 	"github.com/itochan/bopeep/internal/events"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
@@ -37,6 +39,9 @@ func testDeps(t *testing.T, m mux.Mux) Deps {
 		}},
 		Now:     fixedNow(t0),
 		OpenURL: func(string) error { return errors.New("OpenURL must not run in this test") },
+		Git: func(context.Context, string, ...string) ([]byte, error) {
+			return nil, errors.New("not a git repository")
+		},
 	}
 	if m != nil {
 		d.Mux = m
@@ -142,6 +147,22 @@ func runCmd(cmd tea.Cmd) tea.Msg {
 		return nil
 	}
 	return cmd()
+}
+
+// runAll runs cmd, expanding batches, and returns every message produced.
+func runAll(cmd tea.Cmd) []tea.Msg {
+	msg := runCmd(cmd)
+	if b, ok := msg.(tea.BatchMsg); ok {
+		var out []tea.Msg
+		for _, c := range b {
+			out = append(out, runAll(c)...)
+		}
+		return out
+	}
+	if msg == nil {
+		return nil
+	}
+	return []tea.Msg{msg}
 }
 
 func TestEnterFocusesPane(t *testing.T) {
@@ -369,5 +390,167 @@ func TestStaleLoadIgnored(t *testing.T) {
 	)
 	if out := render(m); strings.Contains(out, "older") || !strings.Contains(out, "newer") {
 		t.Errorf("a stale pane load replaced a newer one:\n%s", out)
+	}
+}
+
+func TestTUIConfirmFlow(t *testing.T) {
+	p := testPane("s1", mux.StatusIdle, "work")
+	fake := &mux.Fake{PanesVal: []mux.Pane{p}, Bottom: map[string][]string{p.PaneID: {"❯ hello"}}}
+	d := testDeps(t, fake)
+	m := send(t, New(d), panesMsg{panes: fake.PanesVal})
+
+	m, cmd := m.Update(keyPress("x"))
+	m = send(t, m, runCmd(cmd))
+	out := render(m)
+	for _, want := range []string{`Close tab "work"?`, "- unsent input", "y close  any other key cancel"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("confirm screen lacks %q:\n%s", want, out)
+		}
+	}
+
+	m, cmd = m.Update(keyPress("n"))
+	m = send(t, m, runAll(cmd)...)
+	if slices.Contains(fake.Calls, "close t-s1") {
+		t.Fatalf("n closed the tab: Calls = %v", fake.Calls)
+	}
+	if out := render(m); strings.Contains(out, "Close tab") || !strings.Contains(out, "work") {
+		t.Errorf("n did not return to the board:\n%s", out)
+	}
+
+	m, cmd = m.Update(keyPress("x"))
+	m = send(t, m, runCmd(cmd))
+	m, cmd = m.Update(keyPress("y"))
+	m = send(t, m, runAll(cmd)...)
+	if !slices.Contains(fake.Calls, "close t-s1") {
+		t.Fatalf("y did not close the tab: Calls = %v", fake.Calls)
+	}
+	recs, err := closed.LoadAll(d.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].SessionID != "s1" {
+		t.Errorf("closed records = %+v, want one for s1", recs)
+	}
+	if out := render(m); !strings.Contains(out, `closed "work"`) {
+		t.Errorf("footer lacks the close notice:\n%s", out)
+	}
+}
+
+func TestTUICloseWithoutBlockers(t *testing.T) {
+	p := testPane("s1", mux.StatusIdle, "work")
+	fake := &mux.Fake{PanesVal: []mux.Pane{p}, Bottom: map[string][]string{p.PaneID: {"❯ "}}}
+	m := send(t, New(testDeps(t, fake)), panesMsg{panes: fake.PanesVal})
+
+	m, cmd := m.Update(keyPress("x"))
+	m, cmd = m.Update(runCmd(cmd))
+	if out := render(m); strings.Contains(out, "Close tab") {
+		t.Errorf("confirm shown for a clean tab:\n%s", out)
+	}
+	runCmd(cmd)
+	if !slices.Contains(fake.Calls, "close t-s1") {
+		t.Errorf("clean tab not closed: Calls = %v", fake.Calls)
+	}
+}
+
+func TestTUICloseErrorShown(t *testing.T) {
+	m := send(t, New(testDeps(t, &mux.Fake{})), closeMsg{
+		row: board.Row{Title: "work"}, err: errors.New("close tab: herdr down"),
+	})
+	if out := render(m); !strings.Contains(out, "herdr down") {
+		t.Errorf("footer lacks the close error:\n%s", out)
+	}
+}
+
+func TestXWithoutTabDoesNothing(t *testing.T) {
+	fake := &mux.Fake{}
+	m := send(t, New(testDeps(t, fake)),
+		panesMsg{},
+		localMsg{closed: closedRecords("s9", pr42URL)},
+		cacheMsg{snap: snapshot(t0, nil, newCommitsPR(42))},
+	)
+	if r := m.(model).selected(); r.Closed == nil {
+		t.Fatalf("selected row is not the closed session: %+v", r)
+	}
+	m, cmd := m.Update(keyPress("x"))
+	if cmd != nil {
+		t.Errorf("x on a row without a tab returned a command")
+	}
+	if out := render(m); strings.Contains(out, "Close tab") {
+		t.Errorf("x on a row without a tab asked to close:\n%s", out)
+	}
+}
+
+func TestTUIWorktreePrompt(t *testing.T) {
+	const wt = "/work/example/app-feature"
+	var calls [][]string
+	d := testDeps(t, &mux.Fake{})
+	d.Git = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		switch {
+		case slices.Contains(args, "--git-dir"):
+			return []byte("/work/example/app/.git/worktrees/app-feature\n"), nil
+		case slices.Contains(args, "--git-common-dir"):
+			return []byte("/work/example/app/.git\n"), nil
+		}
+		return nil, nil
+	}
+	row := board.Row{SessionID: "s1", Title: "work", CWD: wt, PR: &gh.PR{URL: pr42URL, State: "MERGED"}}
+
+	for _, tc := range []struct {
+		key        string
+		wantRemove bool
+	}{{"n", false}, {"y", true}} {
+		t.Run(tc.key, func(t *testing.T) {
+			calls = nil
+			m, cmd := send(t, New(d), tea.WindowSizeMsg{Width: 120, Height: 20}).Update(closeMsg{row: row})
+			m = send(t, m, runAll(cmd)...)
+			want := "Remove worktree " + wt + "? (y/N)"
+			if out := render(m); !strings.Contains(out, want) {
+				t.Fatalf("view lacks %q:\n%s", want, out)
+			}
+
+			m, cmd = m.Update(keyPress(tc.key))
+			m = send(t, m, runAll(cmd)...)
+			removed := slices.ContainsFunc(calls, func(c []string) bool { return slices.Contains(c, "remove") })
+			if removed != tc.wantRemove {
+				t.Errorf("worktree remove ran = %v, want %v (calls %q)", removed, tc.wantRemove, calls)
+			}
+			out := render(m)
+			if strings.Contains(out, want) {
+				t.Errorf("prompt still shown after %s:\n%s", tc.key, out)
+			}
+			if tc.wantRemove && !strings.Contains(out, "removed worktree "+wt) {
+				t.Errorf("footer lacks the removal notice:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestTUIWorktreeKeptNotice(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   string // empty: no worktree word at all
+	}{
+		{closer.ReasonNotMerged, `closed "work"; worktree kept: PR not merged`},
+		{closer.ReasonUncommitted, `closed "work"; worktree kept: uncommitted changes`},
+		{closer.ReasonNotLinked, ""},
+		{closer.ReasonNotGit, ""},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			m := send(t, New(testDeps(t, &mux.Fake{})),
+				tea.WindowSizeMsg{Width: 120, Height: 20},
+				worktreeMsg{title: "work", path: "/work/example/app-feature", reason: tc.reason},
+			)
+			out := render(m)
+			if tc.want == "" {
+				if strings.Contains(out, "worktree") {
+					t.Errorf("notice about a non-linked worktree:\n%s", out)
+				}
+				return
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("view lacks %q:\n%s", tc.want, out)
+			}
+		})
 	}
 }

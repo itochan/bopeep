@@ -77,6 +77,7 @@ func TestNoMux(t *testing.T) {
 		keyPress("enter"),
 		keyPress("j"),
 		keyPress("r"),
+		keyPress("x"),
 	)
 	if out := render(m); !strings.Contains(out, "herdr: not detected") {
 		t.Errorf("footer lacks herdr notice:\n%s", out)
@@ -108,7 +109,7 @@ func TestViewFooterOK(t *testing.T) {
 	if !strings.Contains(out, "gh: ok (2m ago)") {
 		t.Errorf("footer lacks gh ok status:\n%s", out)
 	}
-	if !strings.Contains(out, "Enter focus  r refresh  q quit") {
+	if !strings.Contains(out, "Enter focus  x close  r refresh  q quit") {
 		t.Errorf("footer lacks key help:\n%s", out)
 	}
 }
@@ -187,10 +188,13 @@ func TestViewFitsTerminalInGHErrorState(t *testing.T) {
 					t.Errorf("line is %d cells wide, want at most %d: %q", w, width, l)
 				}
 			}
-			for _, want := range []string{"gh: error: gh", "Enter focus  r refresh  q quit"} {
+			for _, want := range []string{"gh: error: gh", "Enter focus"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("view lacks %q:\n%s", want, out)
 				}
+			}
+			if width >= 40 && !strings.Contains(out, keyHelp) {
+				t.Errorf("view lacks the key help %q:\n%s", keyHelp, out)
 			}
 			if width >= 80 {
 				for _, want := range []string{"gh search prs: HTTP 502", "(cache 12m ago)", "q quit   herdr: not detected  browser failed"} {

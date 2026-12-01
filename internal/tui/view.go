@@ -15,7 +15,7 @@ const (
 	titleWidth = 24 // display cells; CJK characters take 2
 	ageWidth   = 4  // "now", "59m", "23h", "99d"
 	errWidth   = 60 // runes of gh's error shown in the footer
-	keyHelp    = "Enter focus  r refresh  q quit"
+	keyHelp    = "Enter focus  x close  r refresh  q quit"
 )
 
 var (
@@ -31,6 +31,13 @@ func (m model) View() tea.View {
 }
 
 func (m model) render() string {
+	if q := m.question(); q != nil {
+		for i, l := range q {
+			q[i] = truncate(l, m.width)
+		}
+		return strings.Join(q, "\n")
+	}
+
 	var body []string
 	sel := -1
 	for i := 0; i < len(m.rows); {
@@ -61,6 +68,22 @@ func (m model) render() string {
 		body = scroll(body, sel, m.height-len(foot))
 	}
 	return strings.Join(append(body, foot...), "\n")
+}
+
+// question is the screen of a pending yes/no question, or nil when there is
+// none.
+func (m model) question() []string {
+	switch {
+	case m.confirm != nil:
+		out := []string{fmt.Sprintf("Close tab %q?", clean(m.confirm.row.Title)), ""}
+		for _, b := range m.confirm.blockers {
+			out = append(out, "  - "+b.Reason)
+		}
+		return append(out, "", "y close  any other key cancel")
+	case m.removeWT != "":
+		return []string{fmt.Sprintf("Remove worktree %s? (y/N)", clean(m.removeWT))}
+	}
+	return nil
 }
 
 // scroll keeps at most room lines of body, with the selected line visible.
