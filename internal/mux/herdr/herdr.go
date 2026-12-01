@@ -125,6 +125,7 @@ func (h *Herdr) CloseTab(ctx context.Context, p mux.Pane) error {
 }
 
 // ReadBottom returns the last visible lines of the pane, ANSI escapes kept.
+// `herdr pane read` prints raw text with CRLF line endings; the CRs are stripped.
 func (h *Herdr) ReadBottom(ctx context.Context, p mux.Pane, lines int) ([]string, error) {
 	out, err := h.call(ctx, "pane", "read", p.PaneID,
 		"--source", "visible", "--lines", strconv.Itoa(lines), "--format", "ansi")
@@ -134,6 +135,9 @@ func (h *Herdr) ReadBottom(ctx context.Context, p mux.Pane, lines int) ([]string
 	parts := strings.Split(string(out), "\n")
 	if n := len(parts); n > 0 && parts[n-1] == "" {
 		parts = parts[:n-1]
+	}
+	for i, l := range parts {
+		parts[i] = strings.TrimSuffix(l, "\r")
 	}
 	return parts, nil
 }

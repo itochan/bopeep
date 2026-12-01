@@ -25,7 +25,7 @@ func fixture(t *testing.T, name string) []byte {
 func recorder(calls *[]string, replies map[string][]byte) func(context.Context, string, ...string) ([]byte, error) {
 	return func(_ context.Context, name string, args ...string) ([]byte, error) {
 		*calls = append(*calls, name+" "+strings.Join(args, " "))
-		key := strings.Join(args[:2], " ")
+		key := strings.Join(args[:min(2, len(args))], " ")
 		return replies[key], nil
 	}
 }
@@ -114,6 +114,18 @@ func TestReadBottomArgs(t *testing.T) {
 		t.Fatalf("calls = %v", calls)
 	}
 	if want := []string{"one", "\x1b[31mtwo\x1b[0m"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestReadBottomStripsCR(t *testing.T) {
+	var calls []string
+	h := herdr.New(recorder(&calls, map[string][]byte{"pane read": []byte("\u276f hi\r\n\x1b[31mline2\x1b[0m\r\n")}))
+	got, err := h.ReadBottom(context.Background(), mux.Pane{PaneID: "w1:p1"}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"\u276f hi", "\x1b[31mline2\x1b[0m"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q", got)
 	}
 }
