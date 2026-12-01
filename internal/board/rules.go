@@ -38,11 +38,11 @@ func decide(f facts) (col Column, detail, mark string) {
 		}
 		return Cleanup, fmt.Sprintf("#%d %s", num, word), "✗"
 	case sig == gh.SignalNewCommits:
-		return NeedsYou, fmt.Sprintf("#%d 新しいコミット", num), "↻"
+		return NeedsYou, fmt.Sprintf("#%d new commits", num), "↻"
 	case sig == gh.SignalReRequested:
-		return NeedsYou, fmt.Sprintf("#%d 再依頼", num), "↻"
+		return NeedsYou, fmt.Sprintf("#%d re-requested", num), "↻"
 	case f.queued:
-		return NeedsYou, fmt.Sprintf("review #%d（未着手）", num), "?"
+		return NeedsYou, fmt.Sprintf("review #%d (not started)", num), "?"
 	case f.state == stateDone:
 		return NeedsYou, "done", "✓"
 	case f.wait != nil:
@@ -51,7 +51,7 @@ func decide(f facts) (col Column, detail, mark string) {
 		}
 		return WaitingOnOthers, f.wait.On + ": " + f.wait.Text, "…"
 	case sig == gh.SignalWaitingAuthor:
-		return WaitingOnOthers, f.pr.Author + ": 修正", "…"
+		return WaitingOnOthers, f.pr.Author + ": fix", "…"
 	}
 	return Idle, "", "○"
 }

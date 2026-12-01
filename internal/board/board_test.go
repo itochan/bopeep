@@ -114,7 +114,7 @@ func TestCompute(t *testing.T) {
 				Events: map[string][]events.Event{"s1": {link7}},
 				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "bbb", reviewed, false)}},
 			},
-			want: []summary{{"api", NeedsYou, "#7 新しいコミット", false}},
+			want: []summary{{"api", NeedsYou, "#7 new commits", false}},
 		},
 		{
 			name: "6b idle with re-request",
@@ -123,7 +123,7 @@ func TestCompute(t *testing.T) {
 				Events: map[string][]events.Event{"s1": {link7}},
 				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "aaa", reviewed, true)}},
 			},
-			want: []summary{{"api", NeedsYou, "#7 再依頼", false}},
+			want: []summary{{"api", NeedsYou, "#7 re-requested", false}},
 		},
 		{
 			name: "7 PR only in the queue",
@@ -131,7 +131,7 @@ func TestCompute(t *testing.T) {
 				Queue: []string{pr9URL},
 				PRs:   map[string]gh.PR{pr9URL: {URL: pr9URL, Repo: "example/app", Number: 9, State: "OPEN"}},
 			}},
-			want: []summary{{"review #9", NeedsYou, "review #9（未着手）", false}},
+			want: []summary{{"review #9", NeedsYou, "review #9 (not started)", false}},
 		},
 		{
 			name: "8 herdr done",
@@ -159,7 +159,7 @@ func TestCompute(t *testing.T) {
 					pr7URL: pr7("OPEN", "bob", "aaa", &gh.Review{State: "CHANGES_REQUESTED", CommitOID: "aaa"}, false),
 				}},
 			},
-			want: []summary{{"api", WaitingOnOthers, "bob: 修正", false}},
+			want: []summary{{"api", WaitingOnOthers, "bob: fix", false}},
 		},
 		{
 			name: "11 nothing",
@@ -196,7 +196,7 @@ func TestCompute(t *testing.T) {
 				Closed: []closed.Record{{TS: t0, SessionID: "s0", CWD: "/work/example/app", Title: "old work", PRURL: pr7URL}},
 				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "bbb", reviewed, false)}},
 			},
-			want: []summary{{"old work", NeedsYou, "#7 新しいコミット", true}},
+			want: []summary{{"old work", NeedsYou, "#7 new commits", true}},
 		},
 		{
 			name: "15 PR linked to a session gets no tabless row",
@@ -222,7 +222,7 @@ func TestCompute(t *testing.T) {
 		{
 			name: "queued PR missing from the snapshot",
 			in:   Input{GitHub: gh.Snapshot{Queue: []string{pr9URL}}},
-			want: []summary{{"review #9", NeedsYou, "review #9（未着手）", false}},
+			want: []summary{{"review #9", NeedsYou, "review #9 (not started)", false}},
 		},
 		{
 			name: "closed session back in a pane shows only its session row",
@@ -231,7 +231,7 @@ func TestCompute(t *testing.T) {
 				Closed: []closed.Record{{TS: t0, SessionID: "s0", Title: "old work", PRURL: pr7URL}},
 				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "bbb", reviewed, false)}},
 			},
-			want: []summary{{"review #7", NeedsYou, "#7 新しいコミット", false}, {"api", Idle, "", false}},
+			want: []summary{{"review #7", NeedsYou, "#7 new commits", false}, {"api", Idle, "", false}},
 		},
 	}
 	for _, tt := range tests {
