@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/itochan/bopeep/internal/board"
 	"github.com/itochan/bopeep/internal/closed"
@@ -345,7 +346,7 @@ func TestLoadLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg, ok := loadLocal(dir, transcript.NewReader(), 3)().(localMsg)
+	msg, ok := loadLocal(dir, "", nil, transcript.NewReader(), 3)().(localMsg)
 	if !ok {
 		t.Fatal("loadLocal did not return a localMsg")
 	}
@@ -504,7 +505,7 @@ func TestTUIWorktreePrompt(t *testing.T) {
 			calls = nil
 			m, cmd := send(t, New(d), tea.WindowSizeMsg{Width: 120, Height: 20}).Update(closeMsg{row: row})
 			m = send(t, m, runAll(cmd)...)
-			want := "Remove worktree " + wt + "? (y/N)"
+			want := "Remove worktree?\n" + wt + "\n"
 			if out := render(m); !strings.Contains(out, want) {
 				t.Fatalf("view lacks %q:\n%s", want, out)
 			}
@@ -562,9 +563,9 @@ func TestTUIWorktreePromptWarnsIgnored(t *testing.T) {
 		ignored string
 		want    string
 	}{
-		{"none", "", "Remove worktree " + wt + "? (y/N)"},
-		{"one", "!! .env\n", "Remove worktree " + wt + "? 1 ignored file (e.g. .env) will be deleted. (y/N)"},
-		{"several", "!! .env\n!! node_modules/\n!! debug.log\n", "Remove worktree " + wt + "? 3 ignored files (e.g. .env) will be deleted. (y/N)"},
+		{"none", "", "Remove worktree?\n" + wt + "\n\ny remove  any other key keep"},
+		{"one", "!! .env\n", "Remove worktree?\n" + wt + "\n1 ignored entry (e.g. .env) will be deleted.\n\ny remove  any other key keep"},
+		{"several", "!! .env\n!! node_modules/\n!! debug.log\n", "Remove worktree?\n" + wt + "\n3 ignored entries (e.g. .env) will be deleted.\n\ny remove  any other key keep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := testDeps(t, &mux.Fake{})
@@ -611,5 +612,170 @@ func TestTUIWorktreeIgnoredListFails(t *testing.T) {
 	}
 	if !strings.Contains(out, "worktree kept: git status failed") {
 		t.Errorf("view lacks the kept notice:\n%s", out)
+	}
+}
+
+func TestFetchWithPRErrorSavesCacheAndShowsIt(t *testing.T) {
+	d := testDeps(t, nil)
+	m := New(d)
+	snap := snapshot(t0, []string{pr42URL})
+	snap.PRErrs = map[string]string{pr42URL: "Could not resolve to a PullRequest"}
+	m, cmd := m.Update(fetchMsg{snap: snap})
+	m = send(t, m, runCmd(cmd))
+
+	got, err := gh.LoadCache(d.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.FetchedAt.Equal(t0) || got.PRErrs[pr42URL] == "" {
+		t.Errorf("saved cache = %+v, want the snapshot with its PR error", got)
+	}
+	out := render(m)
+	if !strings.Contains(out, "gh: ok") {
+		t.Errorf("footer is not ok after a PR view error:\n%s", out)
+	}
+	if !strings.Contains(out, "gh: Could not resolve to a PullRequest") {
+		t.Errorf("detail lacks the PR error:\n%s", out)
+	}
+}
+
+func TestSelectionStaysOnPaneWithoutSession(t *testing.T) {
+	a, b := testPane("", mux.StatusIdle, "first"), testPane("", mux.StatusIdle, "second")
+	a.PaneID, b.PaneID = "pa", "pb"
+	fake := &mux.Fake{PanesVal: []mux.Pane{a, b}}
+	m := send(t, New(testDeps(t, fake)), panesMsg{panes: fake.PanesVal}, keyPress("j"))
+	want := m.(model).selected().Pane.PaneID
+	m = send(t, m, panesMsg{seq: 1, panes: fake.PanesVal})
+	if got := m.(model).selected().Pane.PaneID; got != want {
+		t.Errorf("selection moved from %s to %s on reload", want, got)
+	}
+}
+
+func TestLoadLocalFindsTranscriptOfLiveSessionWithoutEvents(t *testing.T) {
+	state, projects := t.TempDir(), t.TempDir()
+	write := func(sid, title string) {
+		t.Helper()
+		dir := filepath.Join(projects, "-work-example-app")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"custom-title","customTitle":"` + title + `"}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("s1", "live without events")
+	write("s2", "not in a pane")
+
+	msg := loadLocal(state, projects, []string{"s1", "s3"}, transcript.NewReader(), 1)().(localMsg)
+	if msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	if got := msg.transcripts["s1"].CustomTitle; got != "live without events" {
+		t.Errorf("s1 title = %q", got)
+	}
+	if _, ok := msg.transcripts["s2"]; ok {
+		t.Error("looked up the transcript of a session that is not in a pane")
+	}
+	if _, ok := msg.transcripts["s3"]; ok {
+		t.Error("s3 has no transcript file but got one")
+	}
+}
+
+func TestNewPaneSessionReloadsLocal(t *testing.T) {
+	projects := t.TempDir()
+	dir := filepath.Join(projects, "-work-example-app")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"custom-title","customTitle":"from transcript"}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &mux.Fake{PanesVal: []mux.Pane{testPane("s1", mux.StatusIdle, "1")}}
+	d := testDeps(t, fake)
+	d.ProjectsDir = projects
+	m := send(t, New(d), localMsg{})
+	m, cmd := m.Update(panesMsg{panes: fake.PanesVal})
+	m = send(t, m, runAll(cmd)...)
+	if out := render(m); !strings.Contains(out, "from transcript") {
+		t.Errorf("title from the transcript of a session without events not shown:\n%s", out)
+	}
+}
+
+func TestTUIWorktreePromptKeepsWarningOnNarrowScreen(t *testing.T) {
+	wt := "/work/example/" + strings.Repeat("very-long-worktree-name-", 6) + "app"
+	d := testDeps(t, &mux.Fake{})
+	d.Git = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch {
+		case slices.Contains(args, "--git-dir"):
+			return []byte("/work/example/app/.git/worktrees/x\n"), nil
+		case slices.Contains(args, "--git-common-dir"):
+			return []byte("/work/example/app/.git\n"), nil
+		case slices.Contains(args, "--ignored"):
+			return []byte("!! .env\n!! node_modules/\n!! debug.log\n"), nil
+		}
+		return nil, nil
+	}
+	row := board.Row{SessionID: "s1", Title: "work", CWD: wt, PR: &gh.PR{URL: pr42URL, State: "MERGED"}}
+	m, cmd := send(t, New(d), tea.WindowSizeMsg{Width: 80, Height: 20}).Update(closeMsg{row: row})
+	m = send(t, m, runAll(cmd)...)
+	lines := strings.Split(render(m), "\n")
+	for _, want := range []string{"3 ignored entries (e.g. .env) will be deleted.", "y remove  any other key keep"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("prompt lacks the line %q in full:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > 80 {
+			t.Errorf("line wider than 80 (%d): %q", w, l)
+		}
+	}
+}
+
+func TestTUIWorktreeInUseByAnotherPane(t *testing.T) {
+	const wt = "/work/example/app-feature"
+	for _, tc := range []struct {
+		name   string
+		cwd    string
+		offers bool
+	}{
+		{"same dir", wt, false},
+		{"subdir", wt + "/internal", false},
+		{"sibling with prefix", wt + "-2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closedPane := testPane("s1", mux.StatusIdle, "work")
+			closedPane.CWD = wt
+			other := testPane("s2", mux.StatusIdle, "other")
+			other.CWD = tc.cwd
+			fake := &mux.Fake{PanesVal: []mux.Pane{closedPane, other}}
+			d := testDeps(t, fake)
+			d.Git = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch {
+				case slices.Contains(args, "--git-dir"):
+					return []byte("/work/example/app/.git/worktrees/app-feature\n"), nil
+				case slices.Contains(args, "--git-common-dir"):
+					return []byte("/work/example/app/.git\n"), nil
+				}
+				return nil, nil
+			}
+			row := board.Row{SessionID: "s1", Title: "work", CWD: wt, Pane: &closedPane, PR: &gh.PR{URL: pr42URL, State: "MERGED"}}
+			m := send(t, New(d), tea.WindowSizeMsg{Width: 120, Height: 20}, panesMsg{panes: fake.PanesVal})
+			m, cmd := m.Update(closeMsg{row: row})
+			// Only the worktree check: the pane reload would drop the closed pane.
+			for _, msg := range runAll(cmd) {
+				if wm, ok := msg.(worktreeMsg); ok {
+					m = send(t, m, wm)
+				}
+			}
+			out := render(m)
+			if offered := strings.Contains(out, "Remove worktree?"); offered != tc.offers {
+				t.Fatalf("offered removal = %v, want %v:\n%s", offered, tc.offers, out)
+			}
+			if !tc.offers && !strings.Contains(out, "worktree kept: in use by another session") {
+				t.Errorf("view lacks the in-use notice:\n%s", out)
+			}
+		})
 	}
 }

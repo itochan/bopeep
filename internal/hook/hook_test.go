@@ -198,4 +198,7 @@ func TestSessionStartGuide(t *testing.T) {
 	if !strings.HasSuffix(out, "\n") {
 		t.Errorf("missing trailing newline: %q", out)
 	}
+	if !strings.Contains(h.AdditionalContext, "owner/repo#N means a pull request; for an issue, pass its full URL") {
+		t.Errorf("guide does not say that owner/repo#N is a pull request: %q", h.AdditionalContext)
+	}
 }

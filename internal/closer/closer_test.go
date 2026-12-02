@@ -394,3 +394,31 @@ func TestIgnoredFiles(t *testing.T) {
 		t.Error("IgnoredFiles outside a repository returned no error")
 	}
 }
+
+func TestCheckAbortsWhenPaneChanged(t *testing.T) {
+	sel := pane("p1", "t1", mux.StatusIdle)
+	cleared := sel
+	cleared.SessionID = "s-after-clear"
+	moved := sel
+	moved.TabID = "t9"
+	for _, tc := range []struct {
+		name  string
+		fresh []mux.Pane
+	}{
+		{"pane gone", []mux.Pane{pane("p2", "t1", mux.StatusIdle)}},
+		{"session changed", []mux.Pane{cleared}},
+		{"pane moved to another tab", []mux.Pane{moved}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &mux.Fake{PanesVal: tc.fresh}
+			row := rowFor(sel, "")
+			bs, err := Check(context.Background(), fake, row, []board.Row{row})
+			if err == nil {
+				t.Fatalf("Check = %v, nil; want an error", bs)
+			}
+			if len(fake.Calls) != 0 {
+				t.Errorf("Calls = %v, want none", fake.Calls)
+			}
+		})
+	}
+}

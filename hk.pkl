@@ -2,6 +2,12 @@ amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.
 
 import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
 
+// pinact asks the GitHub API about each action and soon hits the anonymous
+// rate limit. Locally, lend it gh's token when GITHUB_TOKEN is unset; CI sets
+// GITHUB_TOKEN, so nothing changes there.
+local githubToken =
+  #"t="${GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}"; if [ -n "$t" ]; then export GITHUB_TOKEN="$t"; fi; "#
+
 local linters = new Mapping<String, Step | Group> {
   // EOL and whitespace
   ["trailing-whitespace"] = Builtins.trailing_whitespace
@@ -25,7 +31,16 @@ local linters = new Mapping<String, Step | Group> {
   // GitHub Actions
   ["jactionlint"] = Builtins.jactionlint
   ["zizmor"] = Builtins.zizmor
-  ["pinact"] = Builtins.pinact
+  // The builtin's commands with the token above; flags as in hk v2.14.0.
+  ["pinact"] = (Builtins.pinact) {
+    check { command = githubToken + "pinact run --verify-comment --check {{files}}" }
+    check_diff {
+      command =
+        githubToken
+          + "hk util sarif-diff -- pinact run --verify-comment --check --format sarif {{files}}"
+    }
+    fix { command = githubToken + "pinact run --verify-comment {{files}}" }
+  }
   // Markdown
   ["rumdl-format"] = Builtins.rumdl_format
   ["rumdl"] = Builtins.rumdl

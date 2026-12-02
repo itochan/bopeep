@@ -71,6 +71,7 @@ type (
 	}
 	worktreeMsg struct {
 		title   string // of the closed session
+		paneID  string // of the closed session, empty without a pane
 		path    string
 		ok      bool
 		reason  string
@@ -134,8 +135,11 @@ func statEvents(stateDir string) tea.Cmd {
 }
 
 // loadLocal reads events, closed sessions and, for each session, the
-// transcript named by its latest event with a TranscriptPath.
-func loadLocal(stateDir string, reader *transcript.Reader, seq int) tea.Cmd {
+// transcript named by its latest event with a TranscriptPath. A session in
+// live (running in a pane) without such an event is looked up as
+// <projectsDir>/*/<id>.jsonl, where Claude Code keeps transcripts; an empty
+// projectsDir skips that.
+func loadLocal(stateDir, projectsDir string, live []string, reader *transcript.Reader, seq int) tea.Cmd {
 	return func() tea.Msg {
 		evs, err := events.LoadAll(stateDir)
 		if err != nil {
@@ -146,12 +150,19 @@ func loadLocal(stateDir string, reader *transcript.Reader, seq int) tea.Cmd {
 			return localMsg{seq: seq, err: err, failed: true}
 		}
 		msg := localMsg{seq: seq, events: evs, closed: recs}
-		msg.transcripts = map[string]transcript.Info{}
+		paths := map[string]string{}
 		for sid, list := range evs {
-			path := ""
-			for i := len(list) - 1; i >= 0 && path == ""; i-- {
-				path = list[i].TranscriptPath
+			for i := len(list) - 1; i >= 0 && paths[sid] == ""; i-- {
+				paths[sid] = list[i].TranscriptPath
 			}
+		}
+		for _, sid := range live {
+			if paths[sid] == "" {
+				paths[sid] = findTranscript(projectsDir, sid)
+			}
+		}
+		msg.transcripts = map[string]transcript.Info{}
+		for sid, path := range paths {
 			if path == "" {
 				continue
 			}
@@ -164,6 +175,18 @@ func loadLocal(stateDir string, reader *transcript.Reader, seq int) tea.Cmd {
 		}
 		return msg
 	}
+}
+
+// findTranscript returns the first <projectsDir>/*/<sid>.jsonl, or "".
+func findTranscript(projectsDir, sid string) string {
+	if projectsDir == "" || sid == "" || strings.ContainsAny(sid, `*?[]\/`) {
+		return ""
+	}
+	matches, err := filepath.Glob(filepath.Join(projectsDir, "*", sid+".jsonl"))
+	if err != nil || len(matches) == 0 {
+		return ""
+	}
+	return matches[0]
 }
 
 func loadPanes(m mux.Mux, seq int) tea.Cmd {
@@ -234,6 +257,9 @@ func checkWorktree(run execx.Runner, row board.Row) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 		defer cancel()
 		msg := worktreeMsg{title: row.Title, path: row.CWD}
+		if row.Pane != nil {
+			msg.paneID = row.Pane.PaneID
+		}
 		msg.ok, msg.reason = closer.WorktreeRemovable(ctx, run, row.CWD, row.PR)
 		if !msg.ok {
 			return msg
@@ -260,7 +286,7 @@ func removeWorktree(run execx.Runner, path string) tea.Cmd {
 // mergeSnapshots overlays a failed fetch's partial results on the last good
 // snapshot. FetchedAt stays the good one's so the footer shows the cache age.
 func mergeSnapshots(good, failed gh.Snapshot) gh.Snapshot {
-	out := gh.Snapshot{FetchedAt: good.FetchedAt, Queue: good.Queue, Err: failed.Err}
+	out := gh.Snapshot{FetchedAt: good.FetchedAt, Queue: good.Queue, Err: failed.Err, PRErrs: failed.PRErrs}
 	out.PRs = make(map[string]gh.PR, len(good.PRs)+len(failed.PRs))
 	for u, pr := range good.PRs {
 		out.PRs[u] = pr

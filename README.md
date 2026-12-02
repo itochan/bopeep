@@ -66,9 +66,10 @@ confirmation if there is unsent input, the agent is blocked, a question is
 unanswered, or another pane in the tab is working. The closed session is
 recorded in `closed.jsonl`, so it comes back if its PR gets new commits or a
 re-request. If the
-tab was in a linked git worktree whose PR is merged and which has no
-uncommitted changes, bopeep offers to remove the worktree and warns if ignored
-files (for example `.env`) would be deleted. It never uses `--force`.
+tab was in a linked git worktree whose PR is merged, which has no uncommitted
+changes and which no other open pane works in, bopeep offers to remove the
+worktree and warns if ignored entries (for example `.env`) would be deleted.
+It never uses `--force`.
 
 Sessions can report their own state with these commands, which the SessionStart
 hook explains to Claude:
@@ -79,6 +80,9 @@ bopeep ask "Should the retry be per request or global?"
 bopeep wait --on alice "fix review comments"
 bopeep link example/app#123
 ```
+
+`link` takes a pull request or issue URL, or `owner/repo#N` for a pull
+request. To link an issue, pass its full URL.
 
 `ask` and `wait` clear themselves when you send the next prompt.
 

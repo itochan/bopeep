@@ -32,7 +32,7 @@ commands:
 	"\ttitle <text>\treport what this session is doing\n" +
 	"\task <text>\treport a question for the human\n" +
 	"\twait --on <who> <text>\treport that the next move is someone else's\n" +
-	"\tlink <ref>\treport the PR or issue (URL or owner/repo#N) this session is tied to\n"
+	"\tlink <ref>\treport the PR or issue this session is tied to (URL, or owner/repo#N for a PR)\n"
 
 func main() {
 	os.Exit(run(os.Args, os.Stdin, os.Stdout, os.Stderr))
@@ -46,11 +46,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[1] {
 	case "hook":
+		// A hook must never fail or disturb Claude Code, so a missing event
+		// name or state directory is ignored silently.
 		if len(args) < 3 {
-			_, _ = fmt.Fprint(stderr, "bopeep: hook requires an event name\n\n"+usage)
-			return 2
+			return 0
 		}
-		env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: paths.StateDir(os.Getenv)}
+		dir, err := paths.StateDir(os.Getenv)
+		if err != nil {
+			return 0
+		}
+		env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: dir}
 		return hook.Run(args[2], stdin, stdout, env)
 	case "hooks":
 		return runHooks(stdout, stderr)
@@ -64,13 +69,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func runTUI(stderr io.Writer) int {
+	dir, err := paths.StateDir(os.Getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
 	d := tui.Deps{
-		StateDir: paths.StateDir(os.Getenv),
+		StateDir: dir,
 		Mux:      detect.Detect(os.Getenv, execx.OS),
 		GH:       gh.Client{Run: execx.OS},
 		Now:      time.Now,
 		OpenURL:  openPR,
 		Git:      execx.OS,
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		d.ProjectsDir = filepath.Join(home, ".claude", "projects")
 	}
 	if err := tui.Run(d); err != nil {
 		_, _ = fmt.Fprintf(stderr, "bopeep: tui: %v\n", err)
@@ -108,7 +121,12 @@ func runHooks(stdout, stderr io.Writer) int {
 // runReport handles the self-report commands. Unlike the hook, failures are
 // shown to the caller and exit 1.
 func runReport(cmd string, args []string, stderr io.Writer) int {
-	env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: paths.StateDir(os.Getenv)}
+	dir, err := paths.StateDir(os.Getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
+	env := hook.Env{Getenv: os.Getenv, Now: time.Now, StateDir: dir}
 	if err := dispatchReport(cmd, args, env); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1

@@ -12,6 +12,7 @@ import (
 
 	"github.com/itochan/bopeep/internal/board"
 	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/events"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
 )
@@ -204,5 +205,60 @@ func TestViewFitsTerminalInGHErrorState(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCleanStripsControls(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"\x1b]8;;http://x\x1b\\hi\x1b[31m", "hi"},
+		{"a\x1b]0;title\x07b", "ab"},
+		{"a\x1bPq#0\x1b\\b", "ab"},
+		{"a\x1b(Bb\x1bMc", "abc"},
+		{"a\u009b31mb\u009d8;;x\u009cc", "abc"},
+		{"a\x00b\x7fc\u0085d\x08e", "abcde"},
+		{"tab\there\nnew  line", "tab here new line"},
+		{"日本語 ok", "日本語 ok"},
+		{"trailing esc\x1b", "trailing esc"},
+		{"a\x1b\x1b[31mb", "ab"},
+	} {
+		if got := clean(tc.in); got != tc.want {
+			t.Errorf("clean(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestAgentTextCannotInjectEscapes(t *testing.T) {
+	const evil = "\x1b]8;;http://x\x1b\\hi\x1b[31m"
+	p := testPane("s1", mux.StatusIdle, "1")
+	p.CWD = "/work/example/app" + evil
+	m := send(t, New(testDeps(t, &mux.Fake{})),
+		tea.WindowSizeMsg{Width: 120, Height: 20},
+		panesMsg{panes: []mux.Pane{p}},
+		localMsg{events: map[string][]events.Event{"s1": {
+			{TS: t0, Event: events.EventTitle, SessionID: "s1", Text: "title" + evil},
+			{TS: t0, Event: events.EventAsk, SessionID: "s1", Text: "ask" + evil},
+		}}},
+	)
+	out := render(m)
+	if strings.ContainsAny(out, "\x07\u009b\u009c\u009d") || strings.Contains(out, "]8;;") || strings.Contains(out, "\x1b[31m") {
+		t.Errorf("agent text reached the screen with its escapes: %q", out)
+	}
+	for _, want := range []string{"titlehi", "ask: askhi", "/work/example/apphi"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view lacks %q: %q", want, out)
+		}
+	}
+}
+
+func TestResumeQuotesCWD(t *testing.T) {
+	recs := []closed.Record{{TS: t0, SessionID: "s9", CWD: "/work/example/bob's app", Title: "closed work", PRURL: pr42URL}}
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 120, Height: 20},
+		localMsg{closed: recs},
+		cacheMsg{snap: snapshot(t0, nil, newCommitsPR(42))},
+	)
+	want := `cd '/work/example/bob'\''s app' && claude --resume s9`
+	if out := render(m); !strings.Contains(out, want) {
+		t.Errorf("resume line lacks %q:\n%s", want, out)
 	}
 }

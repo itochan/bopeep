@@ -52,7 +52,9 @@ type Blocker struct {
 // lose work: text typed but not sent, a blocked agent, an unanswered
 // question, or an agent working in another pane. Panes are listed afresh
 // from m; rows supplies the board's view of each session. A pane whose screen
-// cannot be read counts as having unsent input.
+// cannot be read counts as having unsent input. It fails when row's pane is
+// gone, has moved to another tab or runs another session (after /clear), since
+// the board no longer describes what closing would close.
 func Check(ctx context.Context, m mux.Mux, row board.Row, rows []board.Row) ([]Blocker, error) {
 	if row.Pane == nil {
 		return nil, errors.New("row has no tab")
@@ -61,6 +63,9 @@ func Check(ctx context.Context, m mux.Mux, row board.Row, rows []board.Row) ([]B
 	panes, err := m.Panes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list panes: %w", err)
+	}
+	if err := stillSame(*row.Pane, panes); err != nil {
+		return nil, err
 	}
 
 	found := map[string]bool{}
@@ -98,6 +103,24 @@ func Check(ctx context.Context, m mux.Mux, row board.Row, rows []board.Row) ([]B
 		}
 	}
 	return out, nil
+}
+
+// stillSame checks that want is still among panes, in the same tab and
+// running the same session.
+func stillSame(want mux.Pane, panes []mux.Pane) error {
+	for _, p := range panes {
+		if p.PaneID != want.PaneID {
+			continue
+		}
+		switch {
+		case p.TabID != want.TabID:
+			return errors.New("the pane moved to another tab; refresh and try again")
+		case p.SessionID != want.SessionID:
+			return errors.New("the pane runs another session now; refresh and try again")
+		}
+		return nil
+	}
+	return errors.New("the pane is gone; refresh and try again")
 }
 
 // HasUnsentInput reports whether the last input prompt ("❯") in lines has
