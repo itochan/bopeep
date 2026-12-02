@@ -70,6 +70,7 @@ func runTUI(stderr io.Writer) int {
 		GH:       gh.Client{Run: execx.OS},
 		Now:      time.Now,
 		OpenURL:  openPR,
+		Git:      execx.OS,
 	}
 	if err := tui.Run(d); err != nil {
 		_, _ = fmt.Fprintf(stderr, "bopeep: tui: %v\n", err)

@@ -9,8 +9,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/itochan/bopeep/internal/board"
 	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/closer"
 	"github.com/itochan/bopeep/internal/events"
+	"github.com/itochan/bopeep/internal/execx"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
 	"github.com/itochan/bopeep/internal/transcript"
@@ -22,6 +25,7 @@ const (
 	panesInterval  = 3 * time.Second
 	ghInterval     = 5 * time.Minute
 	muxTimeout     = 10 * time.Second
+	gitTimeout     = 30 * time.Second
 )
 
 // Messages produced by the commands below. seq lets Update drop a result that
@@ -54,6 +58,28 @@ type (
 	fetchMsg  struct{ snap gh.Snapshot }
 	savedMsg  struct{ err error }
 	actionMsg struct{ err error }
+
+	// The close flow (spec §11).
+	checkMsg struct {
+		row      board.Row
+		blockers []closer.Blocker
+		err      error
+	}
+	closeMsg struct {
+		row board.Row
+		err error
+	}
+	worktreeMsg struct {
+		title   string // of the closed session
+		path    string
+		ok      bool
+		reason  string
+		ignored []string // ignored paths that removal would delete
+	}
+	removedMsg struct {
+		path string
+		err  error
+	}
 
 	eventsTickMsg struct{}
 	panesTickMsg  struct{}
@@ -183,6 +209,52 @@ func focusPane(m mux.Mux, p mux.Pane) tea.Cmd {
 
 func openURL(open func(string) error, url string) tea.Cmd {
 	return func() tea.Msg { return actionMsg{err: open(url)} }
+}
+
+func checkClose(m mux.Mux, row board.Row, rows []board.Row) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), muxTimeout)
+		defer cancel()
+		bs, err := closer.Check(ctx, m, row, rows)
+		return checkMsg{row: row, blockers: bs, err: err}
+	}
+}
+
+func closeTab(m mux.Mux, stateDir string, row board.Row, now time.Time) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), muxTimeout)
+		defer cancel()
+		return closeMsg{row: row, err: closer.Close(ctx, m, stateDir, row, now)}
+	}
+}
+
+// checkWorktree asks whether the closed row's worktree can be removed.
+func checkWorktree(run execx.Runner, row board.Row) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+		msg := worktreeMsg{title: row.Title, path: row.CWD}
+		msg.ok, msg.reason = closer.WorktreeRemovable(ctx, run, row.CWD, row.PR)
+		if !msg.ok {
+			return msg
+		}
+		ignored, err := closer.IgnoredFiles(ctx, run, row.CWD)
+		if err != nil {
+			// Without the list the prompt could not warn about them.
+			msg.ok, msg.reason = false, closer.ReasonStatusFailed
+			return msg
+		}
+		msg.ignored = ignored
+		return msg
+	}
+}
+
+func removeWorktree(run execx.Runner, path string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+		return removedMsg{path: path, err: closer.RemoveWorktree(ctx, run, path)}
+	}
 }
 
 // mergeSnapshots overlays a failed fetch's partial results on the last good

@@ -4,13 +4,16 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/itochan/bopeep/internal/board"
 	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/closer"
 	"github.com/itochan/bopeep/internal/events"
+	"github.com/itochan/bopeep/internal/execx"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
 	"github.com/itochan/bopeep/internal/transcript"
@@ -18,13 +21,15 @@ import (
 
 const noticeFor = 5 * time.Second
 
-// Deps is what the TUI talks to. Mux is nil outside Herdr.
+// Deps is what the TUI talks to. Mux is nil outside Herdr. Git runs git for
+// the worktree cleanup after a close; nil skips it.
 type Deps struct {
 	StateDir string
 	Mux      mux.Mux
 	GH       gh.Client
 	Now      func() time.Time
 	OpenURL  func(url string) error
+	Git      execx.Runner
 }
 
 type model struct {
@@ -60,8 +65,25 @@ type model struct {
 	rows   []board.Row
 	cursor int
 
+	// Closing a tab (spec §11).
+	closing bool          // a check or close is running
+	confirm *confirmClose // asking whether to close despite blockers
+	remove  *removeAsk    // asking whether to remove a worktree
+
 	notice      string
 	noticeUntil time.Time
+}
+
+// confirmClose is a close waiting for the user's go-ahead.
+type confirmClose struct {
+	row      board.Row
+	blockers []closer.Blocker
+}
+
+// removeAsk is a worktree removal waiting for the user's go-ahead.
+type removeAsk struct {
+	path    string
+	ignored []string // ignored paths that removal would delete
 }
 
 // New returns the board model.
@@ -182,14 +204,77 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.setNotice(msg.err.Error())
 		}
+
+	case checkMsg:
+		switch {
+		case msg.err != nil:
+			m.closing = false
+			m.setNotice("close: " + msg.err.Error())
+		case len(msg.blockers) > 0:
+			m.closing = false
+			m.confirm = &confirmClose{row: msg.row, blockers: msg.blockers}
+		default:
+			cmd = m.startClose(msg.row)
+		}
+	case closeMsg:
+		m.closing = false
+		if msg.err != nil {
+			m.setNotice("close: " + msg.err.Error())
+			break
+		}
+		m.setNotice(closedNotice(msg.row.Title))
+		cmds := []tea.Cmd{m.reloadLocal()}
+		if m.d.Mux != nil {
+			cmds = append(cmds, m.reloadPanes())
+		}
+		if m.d.Git != nil && msg.row.CWD != "" {
+			cmds = append(cmds, checkWorktree(m.d.Git, msg.row))
+		}
+		cmd = tea.Batch(cmds...)
+	case worktreeMsg:
+		switch {
+		case msg.ok:
+			m.remove = &removeAsk{path: msg.path, ignored: msg.ignored}
+		case msg.reason != closer.ReasonNotGit && msg.reason != closer.ReasonNotLinked:
+			// Only a linked worktree is worth a word on why it stays.
+			m.setNotice(closedNotice(msg.title) + "; worktree kept: " + msg.reason)
+		}
+	case removedMsg:
+		if msg.err != nil {
+			m.setNotice("remove worktree: " + msg.err.Error())
+		} else {
+			m.setNotice("removed worktree " + msg.path)
+		}
 	}
 	m.recompute()
 	return m, cmd
 }
 
 func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "q", "ctrl+c":
+	k := msg.String()
+	if k == "ctrl+c" {
+		return m, tea.Quit
+	}
+	// A question on screen takes the key: y says yes, anything else no.
+	if c := m.confirm; c != nil {
+		m.confirm = nil
+		if k == "y" {
+			return m, m.startClose(c.row)
+		}
+		m.setNotice("close cancelled")
+		return m, nil
+	}
+	if r := m.remove; r != nil {
+		m.remove = nil
+		if k == "y" {
+			return m, removeWorktree(m.d.Git, r.path)
+		}
+		m.setNotice("worktree kept: " + r.path)
+		return m, nil
+	}
+
+	switch k {
+	case "q":
 		return m, tea.Quit
 	case "up", "k":
 		if m.cursor > 0 {
@@ -203,8 +288,33 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.enter()
 	case "r":
 		return m.refresh()
+	case "x":
+		return m.startCheck()
 	}
 	return m, nil
+}
+
+// startCheck begins closing the selected row's tab by looking for work that
+// closing would lose. Rows without a tab have nothing to close.
+func (m model) startCheck() (tea.Model, tea.Cmd) {
+	if len(m.rows) == 0 || m.d.Mux == nil || m.closing {
+		return m, nil
+	}
+	r := m.selected()
+	if r.Pane == nil {
+		return m, nil
+	}
+	m.closing = true
+	return m, checkClose(m.d.Mux, r, slices.Clone(m.rows))
+}
+
+func (m *model) startClose(row board.Row) tea.Cmd {
+	m.closing = true
+	return closeTab(m.d.Mux, m.d.StateDir, row, m.now)
+}
+
+func closedNotice(title string) string {
+	return fmt.Sprintf("closed %q", clean(title))
 }
 
 func (m model) enter() tea.Cmd {
