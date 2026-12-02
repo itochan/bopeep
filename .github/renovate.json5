@@ -1,0 +1,36 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:best-practices'],
+  semanticCommits: 'enabled',
+  // Wait a week before taking any release, as CI already does for mise itself
+  // (the github-actions manager updates jdx/mise-action's version input).
+  // strict holds the update back until a release passes the age check, instead
+  // of opening a PR with a version that is still too new.
+  minimumReleaseAge: '7 days',
+  internalChecksFilter: 'strict',
+  // The gomod-tidy lint fails the build when go.mod and go.sum drift apart.
+  postUpdateOptions: ['gomodTidy'],
+  customManagers: [
+    {
+      // hk.pkl names the hk version twice in each package URL:
+      // .../download/v2.14.0/hk@2.14.0#/Config.pkl
+      customType: 'regex',
+      description: 'Update the hk Pkl packages in hk.pkl',
+      managerFilePatterns: ['/^hk\\.pkl$/'],
+      matchStrings: [
+        'jdx/hk/releases/download/v(?<currentValue>[^/]+)/',
+        '/hk@(?<currentValue>[^#]+)#',
+      ],
+      datasourceTemplate: 'github-releases',
+      depNameTemplate: 'jdx/hk',
+      extractVersionTemplate: '^v(?<version>.+)$',
+    },
+  ],
+  packageRules: [
+    {
+      // hk in mise.toml and the hk.pkl packages must move together.
+      matchDepNames: ['hk', 'jdx/hk'],
+      groupName: 'hk',
+    },
+  ],
+}
