@@ -131,7 +131,15 @@ func TestCompute(t *testing.T) {
 				Queue: []string{pr9URL},
 				PRs:   map[string]gh.PR{pr9URL: {URL: pr9URL, Repo: "example/app", Number: 9, State: "OPEN"}},
 			}},
-			want: []summary{{"review #9", NeedsYou, "review #9 (not started)", false}},
+			want: []summary{{"#9", NeedsYou, "review #9 (not started)", false}},
+		},
+		{
+			name: "7b queued PR with title",
+			in: Input{GitHub: gh.Snapshot{
+				Queue: []string{pr9URL},
+				PRs:   map[string]gh.PR{pr9URL: {URL: pr9URL, Repo: "example/app", Number: 9, Title: " Fix login\n", State: "OPEN"}},
+			}},
+			want: []summary{{"#9 Fix login", NeedsYou, "review #9 (not started)", false}},
 		},
 		{
 			name: "8 herdr done",
@@ -222,7 +230,7 @@ func TestCompute(t *testing.T) {
 		{
 			name: "queued PR missing from the snapshot",
 			in:   Input{GitHub: gh.Snapshot{Queue: []string{pr9URL}}},
-			want: []summary{{"review #9", NeedsYou, "review #9 (not started)", false}},
+			want: []summary{{"#9", NeedsYou, "review #9 (not started)", false}},
 		},
 		{
 			name: "closed session back in a pane shows only its session row",
@@ -231,7 +239,7 @@ func TestCompute(t *testing.T) {
 				Closed: []closed.Record{{TS: t0, SessionID: "s0", Title: "old work", PRURL: pr7URL}},
 				GitHub: gh.Snapshot{PRs: map[string]gh.PR{pr7URL: pr7("OPEN", "bob", "bbb", reviewed, false)}},
 			},
-			want: []summary{{"review #7", NeedsYou, "#7 new commits", false}, {"api", Idle, "", false}},
+			want: []summary{{"#7", NeedsYou, "#7 new commits", false}, {"api", Idle, "", false}},
 		},
 	}
 	for _, tt := range tests {
