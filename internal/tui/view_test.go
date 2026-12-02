@@ -262,3 +262,59 @@ func TestResumeQuotesCWD(t *testing.T) {
 		t.Errorf("resume line lacks %q:\n%s", want, out)
 	}
 }
+
+func TestTitleColumnGrowsWithTerminal(t *testing.T) {
+	long := "PLGGTM-616: shinbara.ivry.jp CloudFront setup" // 46 cells
+	rows := []board.Row{
+		{Column: board.NeedsYou, SessionID: "s1", Title: long, Detail: "detail-a", Since: t0, Mark: "?"},
+		{Column: board.NeedsYou, SessionID: "s2", Title: "short", Detail: "detail-b", Since: t0, Mark: "?"},
+	}
+	at := func(width int) string {
+		m := New(testDeps(t, nil)).(model)
+		m.width, m.height = width, 20
+		m.rows = rows
+		return render(m)
+	}
+
+	// A wide terminal shows the whole title, and details stay in one column.
+	out := at(160)
+	if !strings.Contains(out, long) {
+		t.Errorf("title %q is cut at width 160:\n%s", long, out)
+	}
+	da, db := cellOf(t, out, "detail-a"), cellOf(t, out, "detail-b")
+	if da != db {
+		t.Errorf("detail column differs: %d and %d:\n%s", da, db, out)
+	}
+
+	// The column is no wider than the longest title needs.
+	if want := len("  ? ") + len(long) + 2; da != want {
+		t.Errorf("detail starts at %d, want %d:\n%s", da, want, out)
+	}
+
+	// A narrow terminal still cuts the title and keeps room for the detail.
+	out = at(80)
+	if strings.Contains(out, long) {
+		t.Errorf("title %q is not cut at width 80:\n%s", long, out)
+	}
+	if !strings.Contains(out, "detail-a") {
+		t.Errorf("detail is pushed out at width 80:\n%s", out)
+	}
+}
+
+func TestTitleColumnKeepsMinimum(t *testing.T) {
+	m := New(testDeps(t, nil)).(model)
+	m.width, m.height = 160, 20
+	m.rows = []board.Row{{Column: board.NeedsYou, SessionID: "s1", Title: "short", Detail: "detail-a", Since: t0, Mark: "?"}}
+	out := render(m)
+	if got, want := cellOf(t, out, "detail-a"), len("  ? ")+minTitleWidth+2; got != want {
+		t.Errorf("detail starts at %d, want %d:\n%s", got, want, out)
+	}
+}
+
+// cellOf is the display cell where sub starts on the line holding it.
+func cellOf(t *testing.T, out, sub string) int {
+	t.Helper()
+	line := lineWith(t, out, sub)
+	before, _, _ := strings.Cut(line, sub)
+	return lipgloss.Width(before)
+}

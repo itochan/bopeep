@@ -13,10 +13,10 @@ import (
 )
 
 const (
-	titleWidth = 24 // display cells; CJK characters take 2
-	ageWidth   = 4  // "now", "59m", "23h", "99d"
-	errWidth   = 60 // runes of gh's error shown in the footer
-	keyHelp    = "Enter focus  x close  r refresh  q quit"
+	minTitleWidth = 24 // display cells; CJK characters take 2
+	ageWidth      = 4  // "now", "59m", "23h", "99d"
+	errWidth      = 60 // runes of gh's error shown in the footer
+	keyHelp       = "Enter focus  x close  r refresh  q quit"
 )
 
 var (
@@ -41,6 +41,7 @@ func (m model) render() string {
 
 	var body []string
 	sel := -1
+	tw := m.titleWidth()
 	for i := 0; i < len(m.rows); {
 		col := m.rows[i].Column
 		j := i
@@ -52,7 +53,7 @@ func (m model) render() string {
 			if k == m.cursor {
 				sel = len(body)
 			}
-			body = append(body, m.rowLine(m.rows[k], k == m.cursor))
+			body = append(body, m.rowLine(m.rows[k], tw, k == m.cursor))
 		}
 		i = j
 	}
@@ -120,14 +121,31 @@ func scroll(body []string, sel, room int) []string {
 	return body[start : start+room]
 }
 
-// rowLine renders "  <mark> <title> <detail> ... <age>", the age flush with the
-// right edge of the terminal.
-func (m model) rowLine(r board.Row, selected bool) string {
+// rowPad is the cells of a row other than its title and detail: the indent and
+// mark ("  ? "), the gap after the title, the age and the space before it.
+const rowPad = 4 + 2 + ageWidth + 1
+
+// titleWidth is the width of the title column: as wide as the longest title,
+// but at least minTitleWidth and at most half of what the terminal leaves for
+// title and detail, so that a wide terminal shows whole titles and the detail
+// keeps its room. It is the same for every row, scrolled out of view or not,
+// so the columns line up and stay put while scrolling.
+func (m model) titleWidth() int {
+	longest := 0
+	for _, r := range m.rows {
+		longest = max(longest, lipgloss.Width(clean(r.Title)))
+	}
+	return max(min(longest, (m.width-rowPad)/2), minTitleWidth)
+}
+
+// rowLine renders "  <mark> <title> <detail> ... <age>", the title padded to
+// tw cells and the age flush with the right edge of the terminal.
+func (m model) rowLine(r board.Row, tw int, selected bool) string {
 	mark := r.Mark
 	if mark == "" {
 		mark = " "
 	}
-	left := "  " + mark + " " + padRight(truncate(clean(r.Title), titleWidth), titleWidth) + "  "
+	left := "  " + mark + " " + padRight(truncate(clean(r.Title), tw), tw) + "  "
 	right := padLeft(age(m.now, r.Since), ageWidth)
 	room := max(m.width-lipgloss.Width(left)-ageWidth-1, 0)
 	detail := truncate(clean(r.Detail), room)
