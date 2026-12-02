@@ -5,6 +5,7 @@ package board
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/itochan/bopeep/internal/closed"
@@ -247,13 +248,21 @@ func tablessRows(in Input, claimed, queued map[string]bool) []Row {
 		claimed[u] = true
 		f := facts{pr: lookupPR(in.GitHub, u), queued: queued[u]}
 		col, detail, mark := decide(f)
-		title := u
-		if f.pr != nil && f.pr.Number > 0 {
-			title = fmt.Sprintf("review #%d", f.pr.Number)
-		}
-		rows = append(rows, Row{Column: col, Title: title, Detail: detail, PR: f.pr, Mark: mark})
+		rows = append(rows, Row{Column: col, Title: reviewTitle(f.pr, u), Detail: detail, PR: f.pr, Mark: mark})
 	}
 	return rows
+}
+
+// reviewTitle names a tabless PR row "#N <PR title>", "#N" while the title is
+// unknown, or by its URL while the number is.
+func reviewTitle(pr *gh.PR, url string) string {
+	if pr == nil || pr.Number <= 0 {
+		return url
+	}
+	if t := strings.TrimSpace(pr.Title); t != "" {
+		return fmt.Sprintf("#%d %s", pr.Number, t)
+	}
+	return fmt.Sprintf("#%d", pr.Number)
 }
 
 // lookupPR returns the snapshot's PR for url, a stub with only the URL parts
