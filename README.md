@@ -51,15 +51,17 @@ To turn the hook off, set `BOPEEP_DISABLE=1`.
 ## Usage
 
 Run `bopeep tui` in a Herdr tab. It lists the sessions of every tab and the
-pull requests you were asked to review or have already reviewed.
+pull requests you were asked to review or have already reviewed. Those
+pull requests are grouped by repository within each column; `Enter` on a
+repository header folds or unfolds it for as long as the board runs.
 
-| Key       | Action                                                                  |
-| --------- | ----------------------------------------------------------------------- |
-| `↑` `↓`   | Select a row (`j` `k` work too)                                         |
-| `Enter`   | Focus the row's tab; for a row without a tab, open its PR in a browser  |
-| `x`       | Close the tab (see below)                                               |
-| `r`       | Refresh                                                                 |
-| `q`       | Quit                                                                    |
+| Key     | Action                                                                                                            |
+| ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `↑` `↓` | Select a row (`j` `k` work too)                                                                                   |
+| `Enter` | Focus the row's tab; for a row without a tab, open its PR in a browser; on a repository header, fold or unfold it |
+| `x`     | Close the tab (see below)                                                                                         |
+| `r`     | Refresh                                                                                                           |
+| `q`     | Quit                                                                                                              |
 
 `x` closes the tab after checking that nothing is lost. It asks for
 confirmation if there is unsent input, the agent is blocked, a question is

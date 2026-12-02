@@ -318,3 +318,198 @@ func cellOf(t *testing.T, out, sub string) int {
 	before, _, _ := strings.Cut(line, sub)
 	return lipgloss.Width(before)
 }
+
+const lib7URL = "https://github.com/other/lib/pull/7"
+
+func lib7() gh.PR {
+	return gh.PR{
+		URL: lib7URL, Repo: "other/lib", Number: 7, Title: "Lib fix", Author: "carol",
+		State: "OPEN", HeadOID: "h1", RequestedMe: true,
+	}
+}
+
+// waitingAuthorPR is a PR in example/app that the viewer reviewed and whose
+// author must fix it: it sits in WAITING ON OTHERS.
+func waitingAuthorPR(n int) gh.PR {
+	return gh.PR{
+		URL: prURL(n), Repo: "example/app", Number: n, Author: "bob",
+		State: "OPEN", HeadOID: "h1", MyReview: &gh.Review{State: "CHANGES_REQUESTED", CommitOID: "h1"},
+	}
+}
+
+// moveTo presses j until the selected line contains sub.
+func moveTo(t *testing.T, m tea.Model, sub string) tea.Model {
+	t.Helper()
+	for range 20 {
+		if strings.Contains(selectedLine(m), sub) {
+			return m
+		}
+		m = send(t, m, keyPress("j"))
+	}
+	t.Fatalf("no selectable line contains %q:\n%s", sub, render(m))
+	return m
+}
+
+// selectedLine is the rendered body line of the selection, without styling.
+func selectedLine(m tea.Model) string {
+	mm := m.(model)
+	mm.height = 0
+	ls := mm.lines()
+	n := -1
+	for _, l := range ls {
+		if l.selectable() {
+			n++
+		}
+		if n == mm.cursor && l.selectable() {
+			return mm.lineText(l, mm.titleWidth(), false)
+		}
+	}
+	return ""
+}
+
+func TestReviewRowsGroupedByRepo(t *testing.T) {
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 100, Height: 20},
+		cacheMsg{snap: snapshot(t0, []string{lib7URL, pr42URL}, lib7(), queuedPR(42))},
+	)
+	out := render(m)
+	app, lib := strings.Index(out, "▾ example/app (1)"), strings.Index(out, "▾ other/lib (1)")
+	if app < 0 || lib < 0 || app > lib {
+		t.Fatalf("repo headers missing or out of order (app=%d lib=%d):\n%s", app, lib, out)
+	}
+	row := lineWith(t, out, "#42")
+	if !strings.HasPrefix(row, "    ? #42") {
+		t.Errorf("grouped row is not indented under its header: %q", row)
+	}
+	if i := strings.Index(out, "#42"); i < app || i > lib {
+		t.Errorf("#42 is not under example/app:\n%s", out)
+	}
+	if !strings.Contains(lineWith(t, out, "#7"), "#7 Lib fix") {
+		t.Errorf("row lacks its PR title:\n%s", out)
+	}
+}
+
+func TestEnterFoldsRepoGroup(t *testing.T) {
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 100, Height: 20},
+		cacheMsg{snap: snapshot(t0, []string{lib7URL, pr42URL}, lib7(), queuedPR(42))},
+	)
+	m = moveTo(t, m, "example/app")
+	if out := render(m); !strings.Contains(out, "Enter fold  x close") {
+		t.Errorf("key help does not say Enter folds the header:\n%s", out)
+	}
+	m, cmd := m.Update(keyPress("enter"))
+	if cmd != nil {
+		runCmd(cmd) // OpenURL fails the test if called
+	}
+	out := render(m)
+	if !strings.Contains(out, "▸ example/app (1)") || strings.Contains(out, "#42") {
+		t.Errorf("example/app is not folded:\n%s", out)
+	}
+	if !strings.Contains(out, "NEEDS YOU (2)") {
+		t.Errorf("column count changed when folding:\n%s", out)
+	}
+	if !strings.Contains(out, "#7") {
+		t.Errorf("folding example/app hid other/lib:\n%s", out)
+	}
+	if !strings.Contains(selectedLine(m), "example/app") {
+		t.Errorf("cursor left the folded header: %q", selectedLine(m))
+	}
+	if !strings.Contains(out, "Enter unfold  x close") {
+		t.Errorf("key help does not say Enter unfolds the header:\n%s", out)
+	}
+
+	m = send(t, m, keyPress("enter"))
+	if out := render(m); !strings.Contains(out, "▾ example/app (1)") || !strings.Contains(out, "#42") {
+		t.Errorf("example/app did not unfold:\n%s", out)
+	}
+}
+
+func TestFoldKeepsCursorOnHeaderAfterRefresh(t *testing.T) {
+	snap := snapshot(t0, []string{lib7URL, pr42URL}, lib7(), queuedPR(42))
+	m := send(t, New(testDeps(t, nil)), tea.WindowSizeMsg{Width: 100, Height: 20}, cacheMsg{snap: snap})
+	m = moveTo(t, m, "#42")
+	m = send(t, m, keyPress("k")) // onto the example/app header
+	m = send(t, m, keyPress("enter"))
+	snap.FetchedAt = t0.Add(time.Minute)
+	m = send(t, m, fetchMsg{snap: snap})
+	if got := selectedLine(m); !strings.Contains(got, "▸ example/app") {
+		t.Errorf("selection after refresh = %q, want the folded example/app header", got)
+	}
+}
+
+func TestFoldedRowLandsOnHeader(t *testing.T) {
+	// #42 is selected in NEEDS YOU, then moves to WAITING ON OTHERS, where its
+	// repo's group is folded: the selection goes to that group's header.
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 100, Height: 20},
+		cacheMsg{snap: snapshot(t0, []string{pr42URL, lib7URL}, queuedPR(42), waitingAuthorPR(43), lib7())},
+	)
+	m = moveTo(t, m, "#43")
+	m = send(t, m, keyPress("k"), keyPress("enter")) // fold WAITING ON OTHERS' example/app
+	for range 5 {
+		m = send(t, m, keyPress("k"))
+	}
+	m = moveTo(t, m, "#42")
+	m = send(t, m, fetchMsg{snap: snapshot(t0.Add(time.Minute), []string{lib7URL}, waitingAuthorPR(42), waitingAuthorPR(43), lib7())})
+	if got := selectedLine(m); !strings.Contains(got, "▸ example/app (2)") {
+		t.Errorf("selection = %q, want the folded example/app header:\n%s", got, render(m))
+	}
+}
+
+func TestSelectedRowGoneClamps(t *testing.T) {
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 100, Height: 20},
+		cacheMsg{snap: snapshot(t0, []string{lib7URL, pr42URL}, lib7(), queuedPR(42))},
+	)
+	m = moveTo(t, m, "#7")
+	m = send(t, m, fetchMsg{snap: snapshot(t0.Add(time.Minute), nil)})
+	mm := m.(model)
+	if mm.cursor != 0 || mm.selected().Title != "" {
+		t.Errorf("cursor = %d, selected = %+v; want 0 and none", mm.cursor, mm.selected())
+	}
+	_ = render(m)
+	for _, k := range []string{"j", "k", "enter", "x"} {
+		m = send(t, m, keyPress(k)) // must not panic on an empty board
+	}
+}
+
+func TestSameRepoTwoColumnsFoldIndependently(t *testing.T) {
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 100, Height: 20},
+		cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42), waitingAuthorPR(43))},
+	)
+	m = moveTo(t, m, "example/app")
+	m = send(t, m, keyPress("enter"))
+	out := render(m)
+	if strings.Contains(out, "#42") || !strings.Contains(out, "#43") {
+		t.Errorf("folding NEEDS YOU's example/app should hide #42 only:\n%s", out)
+	}
+}
+
+func TestGroupedDetailAligned(t *testing.T) {
+	fake := &mux.Fake{PanesVal: []mux.Pane{testPane("s1", mux.StatusBlocked, "session-one")}}
+	m := send(t, New(testDeps(t, fake)),
+		tea.WindowSizeMsg{Width: 120, Height: 20},
+		panesMsg{panes: fake.PanesVal},
+		cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42))},
+	)
+	out := render(m)
+	if a, b := cellOf(t, out, "blocked"), cellOf(t, out, "review #42"); a != b {
+		t.Errorf("detail column differs: session %d, grouped %d:\n%s", a, b, out)
+	}
+}
+
+func TestGroupFitsNarrowTerminal(t *testing.T) {
+	pr := queuedPR(42)
+	pr.Repo = "an-organisation-with-a-long-name/and-a-long-repository"
+	m := send(t, New(testDeps(t, nil)),
+		tea.WindowSizeMsg{Width: 20, Height: 20},
+		cacheMsg{snap: snapshot(t0, []string{pr42URL}, pr)},
+	)
+	for l := range strings.SplitSeq(render(m), "\n") {
+		if w := lipgloss.Width(l); w > 20 {
+			t.Errorf("line is %d cells wide, over 20: %q", w, l)
+		}
+	}
+}

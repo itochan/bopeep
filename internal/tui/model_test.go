@@ -181,7 +181,7 @@ func TestEnterOpensURLWithoutPane(t *testing.T) {
 	var opened []string
 	d := testDeps(t, nil)
 	d.OpenURL = func(u string) error { opened = append(opened, u); return nil }
-	m := send(t, New(d), cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42))})
+	m := send(t, New(d), cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42))}, keyPress("j"))
 
 	_, cmd := m.Update(keyPress("enter"))
 	runCmd(cmd)
@@ -193,7 +193,7 @@ func TestEnterOpensURLWithoutPane(t *testing.T) {
 func TestEnterErrorShownInFooter(t *testing.T) {
 	d := testDeps(t, nil)
 	d.OpenURL = func(string) error { return errors.New("no browser") }
-	m := send(t, New(d), cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42))})
+	m := send(t, New(d), cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42))}, keyPress("j"))
 
 	m, cmd := m.Update(keyPress("enter"))
 	m = send(t, m, runCmd(cmd))
@@ -630,6 +630,7 @@ func TestFetchWithPRErrorSavesCacheAndShowsIt(t *testing.T) {
 	if !got.FetchedAt.Equal(t0) || got.PRErrs[pr42URL] == "" {
 		t.Errorf("saved cache = %+v, want the snapshot with its PR error", got)
 	}
+	m = send(t, m, keyPress("j")) // past the repo header onto #42
 	out := render(m)
 	if !strings.Contains(out, "gh: ok") {
 		t.Errorf("footer is not ok after a PR view error:\n%s", out)
