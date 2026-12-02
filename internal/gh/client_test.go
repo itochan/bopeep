@@ -89,6 +89,20 @@ func TestReviewQueueQuery(t *testing.T) {
 	if !slices.Contains(args, "user-review-requested:@me") || slices.Contains(args, "--review-requested") {
 		t.Errorf("args = %v", args)
 	}
+	if !slices.Contains(args, "--archived=false") {
+		t.Errorf("args = %v, want --archived=false", args)
+	}
+}
+
+func TestReviewedOpenSkipsArchived(t *testing.T) {
+	f := &fakeRunner{fn: func([]string) ([]byte, error) { return []byte(`[]`), nil }}
+	if _, err := (Client{Run: f.run}).ReviewedOpen(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	args := f.calls[0].args
+	if !slices.Contains(args, "--reviewed-by=@me") || !slices.Contains(args, "--archived=false") {
+		t.Errorf("args = %v", args)
+	}
 }
 
 func TestFetchPartialFailure(t *testing.T) {
