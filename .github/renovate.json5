@@ -1,6 +1,6 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
-  extends: ['config:recommended', 'helpers:pinGitHubActionDigests'],
+  extends: ['config:best-practices'],
   semanticCommits: 'enabled',
   // Wait a week before taking any release, as CI already does for mise itself
   // (the github-actions manager updates jdx/mise-action's version input).
