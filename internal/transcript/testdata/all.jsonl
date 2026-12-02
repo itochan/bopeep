@@ -1,0 +1,9 @@
+{"type":"user","message":{"role":"user","content":"hello"}}
+{"type":"custom-title","customTitle":"My custom title","sessionId":"s1"}
+this is not json
+{"type":"assistant","message":{"role":"assistant","content":"hi"},"aiTitle":"ignored"}
+{"type":"ai-title","aiTitle":"Generated title","sessionId":"s1"}
+{"type":"last-prompt","lastPrompt":"fix the bug","leafUuid":"u1","sessionId":"s1"}
+{"type":"pr-link","prNumber":123,"prRepository":"example/app","prUrl":"https://github.com/example/app/pull/123","sessionId":"s1"}
+{"type":"mystery","customTitle":"nope"}
+{"type":"ai-title","aiTitle":42}
