@@ -17,6 +17,7 @@ const (
 	ageWidth      = 4  // "now", "59m", "23h", "99d"
 	errWidth      = 60 // runes of gh's error shown in the footer
 	keyHelp       = "Enter focus  x close  r refresh  q quit"
+	groupIndent   = 2 // extra cells before a row inside a repo group
 )
 
 var (
@@ -42,25 +43,22 @@ func (m model) render() string {
 	var body []string
 	sel := -1
 	tw := m.titleWidth()
-	for i := 0; i < len(m.rows); {
-		col := m.rows[i].Column
-		j := i
-		for j < len(m.rows) && m.rows[j].Column == col {
-			j++
+	n := 0 // index among the selectable lines
+	for _, l := range m.lines() {
+		if !l.selectable() {
+			body = append(body, headerStyle.Render(truncate(fmt.Sprintf("%s (%d)", l.column, l.count), m.width)))
+			continue
 		}
-		body = append(body, headerStyle.Render(truncate(fmt.Sprintf("%s (%d)", col, j-i), m.width)))
-		for k := i; k < j; k++ {
-			if k == m.cursor {
-				sel = len(body)
-			}
-			body = append(body, m.rowLine(m.rows[k], tw, k == m.cursor))
+		if n == m.cursor {
+			sel = len(body)
 		}
-		i = j
+		body = append(body, m.lineText(l, tw, n == m.cursor))
+		n++
 	}
 
 	var foot []string
-	if sel >= 0 {
-		r := m.rows[m.cursor]
+	if l, ok := m.current(); ok && l.kind == lineRow {
+		r := m.rows[l.row]
 		prErr := ""
 		if r.PR != nil {
 			prErr = m.snapshot().PRErrs[r.PR.URL]
@@ -133,19 +131,47 @@ const rowPad = 4 + 2 + ageWidth + 1
 func (m model) titleWidth() int {
 	longest := 0
 	for _, r := range m.rows {
-		longest = max(longest, lipgloss.Width(clean(r.Title)))
+		w := lipgloss.Width(clean(r.Title))
+		if groupRepo(r) != "" {
+			w += groupIndent
+		}
+		longest = max(longest, w)
 	}
 	return max(min(longest, (m.width-rowPad)/2), minTitleWidth)
 }
 
-// rowLine renders "  <mark> <title> <detail> ... <age>", the title padded to
-// tw cells and the age flush with the right edge of the terminal.
-func (m model) rowLine(r board.Row, tw int, selected bool) string {
+// lineText renders a repo header or a row; a row inside a group is indented
+// by groupIndent.
+func (m model) lineText(l line, tw int, selected bool) string {
+	if l.kind == lineGroup {
+		arrow := "▾"
+		if l.folded {
+			arrow = "▸"
+		}
+		s := padRight(truncate(fmt.Sprintf("  %s %s (%d)", arrow, clean(l.repo), l.count), m.width), m.width)
+		if selected {
+			return selectedStyle.Render(s)
+		}
+		return s
+	}
+	indent := 0
+	if l.repo != "" {
+		indent = groupIndent
+	}
+	return m.rowLine(m.rows[l.row], tw, indent, selected)
+}
+
+// rowLine renders "  <mark> <title> <detail> ... <age>" after indent more
+// cells, the title padded so that the detail starts at the same cell whatever
+// the indent (tw cells of title at no indent), and the age flush with the
+// right edge of the terminal.
+func (m model) rowLine(r board.Row, tw, indent int, selected bool) string {
 	mark := r.Mark
 	if mark == "" {
 		mark = " "
 	}
-	left := "  " + mark + " " + padRight(truncate(clean(r.Title), tw), tw) + "  "
+	w := max(tw-indent, 1)
+	left := strings.Repeat(" ", 2+indent) + mark + " " + padRight(truncate(clean(r.Title), w), w) + "  "
 	right := padLeft(age(m.now, r.Since), ageWidth)
 	room := max(m.width-lipgloss.Width(left)-ageWidth-1, 0)
 	detail := truncate(clean(r.Detail), room)
@@ -205,11 +231,24 @@ func (m model) footer() []string {
 	if m.notice != "" && m.now.Before(m.noticeUntil) {
 		extra = append(extra, firstRunes(clean(m.notice), errWidth))
 	}
-	keys := truncate(keyHelp, m.width)
+	keys := truncate(m.keyHelp(), m.width)
 	if room := m.width - lipgloss.Width(keys); len(extra) > 0 && room > 0 {
 		keys += truncate("   "+strings.Join(extra, "  "), room)
 	}
 	return []string{truncate(m.ghStatus(), m.width), keys}
+}
+
+// keyHelp names what Enter does on the selected line: on a repo header it
+// folds or unfolds the group. It stays short enough for a 40-cell terminal.
+func (m model) keyHelp() string {
+	if l, ok := m.current(); ok && l.kind == lineGroup {
+		word := "fold"
+		if l.folded {
+			word = "unfold"
+		}
+		return strings.Replace(keyHelp, "Enter focus", "Enter "+word, 1)
+	}
+	return keyHelp
 }
 
 // ghStatus is "gh: ok (2m ago)" or "gh: error: <msg> (cache 12m ago)". The

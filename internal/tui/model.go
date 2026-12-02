@@ -69,7 +69,8 @@ type model struct {
 	fetching     bool
 
 	rows   []board.Row
-	cursor int
+	cursor int               // index among the selectable lines
+	folded map[groupKey]bool // folded repo groups; kept only while running
 
 	// Closing a tab (spec §11).
 	closing bool          // a check or close is running
@@ -293,10 +294,14 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.cursor--
 		}
 	case "down", "j":
-		if m.cursor < len(m.rows)-1 {
+		if m.cursor < len(m.selectables())-1 {
 			m.cursor++
 		}
 	case "enter":
+		if l, ok := m.current(); ok && l.kind == lineGroup {
+			m.toggle(l.key())
+			return m, nil
+		}
 		return m, m.enter()
 	case "r":
 		return m.refresh()
@@ -345,10 +350,16 @@ func closedNotice(title string) string {
 	return fmt.Sprintf("closed %q", clean(title))
 }
 
-func (m model) enter() tea.Cmd {
-	if len(m.rows) == 0 {
-		return nil
+// toggle folds or unfolds a repo group. The cursor stays on its header, which
+// keeps its place among the selectable lines since only lines after it change.
+func (m *model) toggle(k groupKey) {
+	if m.folded == nil {
+		m.folded = map[groupKey]bool{}
 	}
+	m.folded[k] = !m.folded[k]
+}
+
+func (m model) enter() tea.Cmd {
 	r := m.selected()
 	switch {
 	case r.Pane != nil && m.d.Mux != nil:
@@ -438,23 +449,80 @@ func (m model) input() board.Input {
 	}
 }
 
-// recompute rebuilds the rows, keeping the selection on the same row when it
-// is still there.
+// recompute rebuilds the rows, keeping the selection on the same line when it
+// is still there. A selected row now hidden in a folded group hands the
+// selection to that group's header.
 func (m *model) recompute() {
-	var key string
-	if m.cursor < len(m.rows) {
-		key = rowKey(m.rows[m.cursor])
-	}
-	m.rows = board.Compute(m.input())
-	for i, r := range m.rows {
-		if key != "" && rowKey(r) == key {
-			m.cursor = i
-			return
+	var key, rkey string
+	if l, ok := m.current(); ok {
+		key = m.lineKey(l)
+		if l.kind == lineRow {
+			rkey = rowKey(m.rows[l.row])
 		}
 	}
-	if m.cursor >= len(m.rows) {
-		m.cursor = max(len(m.rows)-1, 0)
+	m.rows = board.Compute(m.input())
+	sel := m.selectables()
+	if key != "" && m.find(sel, key) {
+		return
 	}
+	if rkey != "" {
+		for _, r := range m.rows {
+			if rowKey(r) == rkey {
+				g := line{kind: lineGroup, column: r.Column, repo: groupRepo(r)}
+				if g.repo != "" && m.find(sel, m.lineKey(g)) {
+					return
+				}
+				break
+			}
+		}
+	}
+	if m.cursor >= len(sel) {
+		m.cursor = max(len(sel)-1, 0)
+	}
+}
+
+// find moves the cursor to the selectable line with key, reporting whether
+// there is one.
+func (m *model) find(sel []line, key string) bool {
+	for i, l := range sel {
+		if m.lineKey(l) == key {
+			m.cursor = i
+			return true
+		}
+	}
+	return false
+}
+
+// lines lays out the rows for display. It is derived on each call so that it
+// never goes stale against rows or folded.
+func (m model) lines() []line { return buildLines(m.rows, m.folded) }
+
+// selectables are the lines the cursor can rest on, in display order.
+func (m model) selectables() []line {
+	var out []line
+	for _, l := range m.lines() {
+		if l.selectable() {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// current is the selected line; false when there is none.
+func (m model) current() (line, bool) {
+	sel := m.selectables()
+	if m.cursor < len(sel) {
+		return sel[m.cursor], true
+	}
+	return line{}, false
+}
+
+// lineKey identifies a selectable line across recomputes.
+func (m model) lineKey(l line) string {
+	if l.kind == lineRow {
+		return "row\x00" + rowKey(m.rows[l.row])
+	}
+	return fmt.Sprintf("group\x00%d\x00%s", l.column, l.repo)
 }
 
 // rowKey identifies a row across recomputes. The pane id tells apart panes
@@ -470,9 +538,11 @@ func rowKey(r board.Row) string {
 	return fmt.Sprintf("%s\x00%s\x00%s", r.SessionID, u, p)
 }
 
+// selected is the selected row; the zero Row when a repo header or nothing is
+// selected.
 func (m model) selected() board.Row {
-	if m.cursor < len(m.rows) {
-		return m.rows[m.cursor]
+	if l, ok := m.current(); ok && l.kind == lineRow {
+		return m.rows[l.row]
 	}
 	return board.Row{}
 }
