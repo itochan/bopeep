@@ -2,6 +2,7 @@ package hook
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,9 +99,9 @@ func TestRunSource(t *testing.T) {
 	}
 }
 
-func TestRunSessionStartPrintsNothingWithoutGuide(t *testing.T) {
+func TestRunOtherEventsPrintNothing(t *testing.T) {
 	env := newEnv(t, nil)
-	code, out := runHook(t, "SessionStart", `{"session_id":"s1","source":"startup"}`, env)
+	code, out := runHook(t, "UserPromptSubmit", `{"session_id":"s1"}`, env)
 	if code != 0 || out != "" {
 		t.Errorf("code=%d out=%q", code, out)
 	}
@@ -172,5 +173,29 @@ func TestRunRecoversPanic(t *testing.T) {
 	code, _ := runHook(t, "Stop", `{"session_id":"s1"}`, env)
 	if code != 0 {
 		t.Errorf("code=%d", code)
+	}
+}
+
+func TestSessionStartGuide(t *testing.T) {
+	env := newEnv(t, nil)
+	code, out := runHook(t, "SessionStart", `{"session_id":"s1"}`, env)
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	var got struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("invalid JSON %q: %v", out, err)
+	}
+	h := got.HookSpecificOutput
+	if h.HookEventName != "SessionStart" || !strings.Contains(h.AdditionalContext, "bopeep ask") || !strings.Contains(h.AdditionalContext, "bopeep wait --on") {
+		t.Errorf("unexpected output %q", out)
+	}
+	if !strings.HasSuffix(out, "\n") {
+		t.Errorf("missing trailing newline: %q", out)
 	}
 }
