@@ -76,7 +76,7 @@ func runTUI(stderr io.Writer) int {
 	}
 	d := tui.Deps{
 		StateDir: dir,
-		Mux:      detect.Detect(os.Getenv, execx.OS),
+		Mux:      detect.Detect(context.Background(), os.Getenv, execx.OS),
 		GH:       gh.Client{Run: execx.OS},
 		Now:      time.Now,
 		OpenURL:  openPR,

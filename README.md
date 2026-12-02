@@ -16,8 +16,10 @@ go install github.com/itochan/bopeep/cmd/bopeep@latest
 Requirements:
 
 - Herdr (tested with 0.9.5) for the board's tab features.
-  Outside Herdr, `bopeep tui` shows only GitHub rows and prints
-  `herdr: not detected`.
+  `bopeep tui` also finds the tabs from a terminal outside Herdr, as long as
+  the default Herdr server is running; `Enter` then switches the tab in the
+  terminal where Herdr is shown. Without a running server, it shows only
+  GitHub rows and prints `herdr: not detected`.
 - [`gh`](https://cli.github.com), authenticated, for GitHub review state.
 - Claude Code with hooks.
 
@@ -50,10 +52,11 @@ To turn the hook off, set `BOPEEP_DISABLE=1`.
 
 ## Usage
 
-Run `bopeep tui` in a Herdr tab. It lists the sessions of every tab and the
-pull requests you were asked to review or have already reviewed. Those
-pull requests are grouped by repository within each column; `Enter` on a
-repository header folds or unfolds it for as long as the board runs.
+Run `bopeep tui` in a Herdr tab, or in any terminal while Herdr runs. It
+lists the sessions of every tab and the pull requests you were asked to
+review or have already reviewed. Those pull requests are grouped by
+repository within each column; `Enter` on a repository header folds or
+unfolds it for as long as the board runs.
 
 | Key     | Action                                                                                                            |
 | ------- | ----------------------------------------------------------------------------------------------------------------- |
