@@ -1,0 +1,1 @@
+{"url":"https://github.com/example/app/pull/7","number":7,"title":"Add feature","state":"OPEN","author":{"login":"carol"},"headRefOid":"head2","latestReviews":[{"author":{"login":"alice"},"state":"APPROVED","commit":{"oid":"head1"}},{"author":{"login":"bob"},"state":"COMMENTED","commit":{"oid":"head1"}}],"reviewRequests":[{"__typename":"Team","name":"Core","slug":"core"}]}

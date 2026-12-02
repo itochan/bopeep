@@ -1,0 +1,1 @@
+{"url":"https://github.com/example/app/pull/8","number":8,"title":"Fix","state":"OPEN","author":{"login":"carol"},"headRefOid":"head3","latestReviews":[{"author":{"login":"bob"},"state":"COMMENTED"}],"reviewRequests":[{"__typename":"User","login":"bob"}]}
