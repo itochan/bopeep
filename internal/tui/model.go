@@ -1,0 +1,312 @@
+// Package tui is the board screen of `bopeep tui` (spec §10). All file and
+// command I/O runs in tea.Cmds; Update and View only work on loaded data.
+package tui
+
+import (
+	"fmt"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/itochan/bopeep/internal/board"
+	"github.com/itochan/bopeep/internal/closed"
+	"github.com/itochan/bopeep/internal/events"
+	"github.com/itochan/bopeep/internal/gh"
+	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/transcript"
+)
+
+const noticeFor = 5 * time.Second
+
+// Deps is what the TUI talks to. Mux is nil outside Herdr.
+type Deps struct {
+	StateDir string
+	Mux      mux.Mux
+	GH       gh.Client
+	Now      func() time.Time
+	OpenURL  func(url string) error
+}
+
+type model struct {
+	d      Deps
+	reader *transcript.Reader
+	now    time.Time
+	width  int
+	height int
+
+	// Loaded data.
+	events      map[string][]events.Event
+	transcripts map[string]transcript.Info
+	closed      []closed.Record
+	panes       []mux.Pane
+	localSeq    int // last local load started
+	localGot    int // last local load applied
+	panesSeq    int
+	panesGot    int
+	localLoaded bool
+	panesLoaded bool
+	eventsSig   time.Time
+	herdrErr    string
+
+	// GitHub.
+	me           string
+	viewerFailed bool
+	viewerErr    string
+	good         gh.Snapshot  // last snapshot fetched without error (or the cache)
+	failed       *gh.Snapshot // last fetch, when it had an error
+	wantFetch    bool
+	fetching     bool
+
+	rows   []board.Row
+	cursor int
+
+	notice      string
+	noticeUntil time.Time
+}
+
+// New returns the board model.
+func New(d Deps) tea.Model {
+	return model{
+		d:         d,
+		reader:    transcript.NewReader(),
+		now:       d.Now(),
+		width:     80,
+		wantFetch: true,
+	}
+}
+
+// Run shows the board until the user quits.
+func Run(d Deps) error {
+	_, err := tea.NewProgram(New(d)).Run()
+	return err
+}
+
+func (m model) Init() tea.Cmd {
+	cmds := []tea.Cmd{
+		loadCache(m.d.StateDir),
+		loadLocal(m.d.StateDir, m.reader, m.localSeq),
+		loadViewer(m.d.GH),
+		eventsTick(),
+		ghTick(),
+	}
+	if m.d.Mux != nil {
+		cmds = append(cmds, loadPanes(m.d.Mux, m.panesSeq), panesTick())
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.now = m.d.Now()
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.KeyPressMsg:
+		return m.key(msg)
+
+	case eventsTickMsg:
+		cmd = tea.Batch(statEvents(m.d.StateDir), eventsTick())
+	case eventsSigMsg:
+		if !msg.sig.Equal(m.eventsSig) {
+			m.eventsSig = msg.sig
+			cmd = m.reloadLocal()
+		}
+	case panesTickMsg:
+		if m.d.Mux != nil {
+			cmd = tea.Batch(m.reloadPanes(), panesTick())
+		}
+	case ghTickMsg:
+		if !m.viewerFailed {
+			m.wantFetch = true
+		}
+		cmd = tea.Batch(m.tryFetch(), ghTick())
+
+	case localMsg:
+		if msg.seq < m.localGot {
+			break
+		}
+		m.localGot, m.localLoaded = msg.seq, true
+		if msg.err != nil {
+			m.setNotice("load: " + msg.err.Error())
+		}
+		if !msg.failed {
+			m.events, m.closed, m.transcripts = msg.events, msg.closed, msg.transcripts
+		}
+		cmd = m.tryFetch()
+	case panesMsg:
+		if msg.seq < m.panesGot {
+			break
+		}
+		m.panesGot, m.panesLoaded = msg.seq, true
+		if msg.err != nil {
+			m.herdrErr = msg.err.Error()
+		} else {
+			m.herdrErr, m.panes = "", msg.panes
+		}
+		cmd = m.tryFetch()
+
+	case viewerMsg:
+		switch {
+		case msg.err != nil:
+			m.viewerFailed, m.viewerErr = true, msg.err.Error()
+		case msg.login == "":
+			m.viewerFailed, m.viewerErr = true, "gh api user returned an empty login"
+		default:
+			m.viewerFailed, m.viewerErr, m.me = false, "", msg.login
+			cmd = m.tryFetch()
+		}
+		if m.viewerFailed {
+			m.wantFetch = false
+		}
+	case cacheMsg:
+		if msg.err != nil {
+			m.setNotice("gh cache: " + msg.err.Error())
+		} else if msg.snap.FetchedAt.After(m.good.FetchedAt) {
+			m.good = msg.snap
+		}
+	case fetchMsg:
+		m.fetching = false
+		if msg.snap.Err == "" {
+			m.good, m.failed = msg.snap, nil
+			cmd = saveCache(m.d.StateDir, msg.snap)
+		} else {
+			f := msg.snap
+			m.failed = &f
+		}
+		cmd = tea.Batch(cmd, m.tryFetch())
+	case savedMsg:
+		if msg.err != nil {
+			m.setNotice("gh cache: " + msg.err.Error())
+		}
+	case actionMsg:
+		if msg.err != nil {
+			m.setNotice(msg.err.Error())
+		}
+	}
+	m.recompute()
+	return m, cmd
+}
+
+func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "up", "k":
+		if m.cursor > 0 {
+			m.cursor--
+		}
+	case "down", "j":
+		if m.cursor < len(m.rows)-1 {
+			m.cursor++
+		}
+	case "enter":
+		return m, m.enter()
+	case "r":
+		return m.refresh()
+	}
+	return m, nil
+}
+
+func (m model) enter() tea.Cmd {
+	if len(m.rows) == 0 {
+		return nil
+	}
+	r := m.selected()
+	switch {
+	case r.Pane != nil && m.d.Mux != nil:
+		return focusPane(m.d.Mux, *r.Pane)
+	case r.PR != nil && r.PR.URL != "" && m.d.OpenURL != nil:
+		return openURL(m.d.OpenURL, r.PR.URL)
+	}
+	return nil
+}
+
+// refresh reloads everything now. A failed viewer lookup is retried, since the
+// user may have just logged in to gh.
+func (m model) refresh() (tea.Model, tea.Cmd) {
+	cmds := []tea.Cmd{m.reloadLocal()}
+	if m.d.Mux != nil {
+		cmds = append(cmds, m.reloadPanes())
+	}
+	m.wantFetch = true
+	if m.viewerFailed {
+		cmds = append(cmds, loadViewer(m.d.GH))
+	} else {
+		cmds = append(cmds, m.tryFetch())
+	}
+	return m, tea.Batch(cmds...)
+}
+
+func (m *model) reloadLocal() tea.Cmd {
+	m.localSeq++
+	return loadLocal(m.d.StateDir, m.reader, m.localSeq)
+}
+
+func (m *model) reloadPanes() tea.Cmd {
+	m.panesSeq++
+	return loadPanes(m.d.Mux, m.panesSeq)
+}
+
+// tryFetch starts a GitHub fetch when one is wanted, none is running, the
+// viewer is known and sessions are loaded (so linked PRs are included).
+func (m *model) tryFetch() tea.Cmd {
+	if !m.wantFetch || m.fetching || m.me == "" || !m.localLoaded || (m.d.Mux != nil && !m.panesLoaded) {
+		return nil
+	}
+	m.wantFetch, m.fetching = false, true
+	return fetchGitHub(m.d.GH, m.me, board.LinkedPRs(m.input()))
+}
+
+// snapshot is the GitHub state to show: the last good snapshot, overlaid with
+// a failed fetch's partial results.
+func (m model) snapshot() gh.Snapshot {
+	if m.failed != nil {
+		return mergeSnapshots(m.good, *m.failed)
+	}
+	return m.good
+}
+
+func (m model) input() board.Input {
+	return board.Input{
+		Now: m.now, Events: m.events, Panes: m.panes,
+		Transcripts: m.transcripts, GitHub: m.snapshot(), Closed: m.closed,
+	}
+}
+
+// recompute rebuilds the rows, keeping the selection on the same row when it
+// is still there.
+func (m *model) recompute() {
+	var key string
+	if m.cursor < len(m.rows) {
+		key = rowKey(m.rows[m.cursor])
+	}
+	m.rows = board.Compute(m.input())
+	for i, r := range m.rows {
+		if key != "" && rowKey(r) == key {
+			m.cursor = i
+			return
+		}
+	}
+	if m.cursor >= len(m.rows) {
+		m.cursor = max(len(m.rows)-1, 0)
+	}
+}
+
+func rowKey(r board.Row) string {
+	u := ""
+	if r.PR != nil {
+		u = r.PR.URL
+	}
+	return fmt.Sprintf("%s\x00%s", r.SessionID, u)
+}
+
+func (m model) selected() board.Row {
+	if m.cursor < len(m.rows) {
+		return m.rows[m.cursor]
+	}
+	return board.Row{}
+}
+
+func (m *model) setNotice(s string) {
+	m.notice, m.noticeUntil = s, m.now.Add(noticeFor)
+}
