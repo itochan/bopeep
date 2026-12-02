@@ -128,13 +128,16 @@ func (c Client) search(ctx context.Context, args ...string) ([]string, error) {
 }
 
 // ReviewQueue returns open PRs where the viewer's own review is requested.
+// PRs in archived repositories are skipped: they stay open forever and can
+// no longer be reviewed.
 func (c Client) ReviewQueue(ctx context.Context) ([]string, error) {
-	return c.search(ctx, "search", "prs", "user-review-requested:@me", "--state", "open", "--json", "url", "--limit", "100")
+	return c.search(ctx, "search", "prs", "user-review-requested:@me", "--state", "open", "--archived=false", "--json", "url", "--limit", "100")
 }
 
-// ReviewedOpen returns open PRs the viewer has reviewed.
+// ReviewedOpen returns open PRs the viewer has reviewed, skipping archived
+// repositories like ReviewQueue.
 func (c Client) ReviewedOpen(ctx context.Context) ([]string, error) {
-	return c.search(ctx, "search", "prs", "--reviewed-by=@me", "--state", "open", "--json", "url", "--limit", "100")
+	return c.search(ctx, "search", "prs", "--reviewed-by=@me", "--state", "open", "--archived=false", "--json", "url", "--limit", "100")
 }
 
 type viewJSON struct {
