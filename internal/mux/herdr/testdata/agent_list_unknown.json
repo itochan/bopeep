@@ -1,0 +1,16 @@
+{
+  "id": "cli:agent:list",
+  "result": {
+    "type": "agent_list",
+    "agents": [
+      {
+        "agent": "claude",
+        "agent_status": "sleeping",
+        "cwd": "/home/alice/src/example/app",
+        "pane_id": "w1:p1",
+        "tab_id": "w1:t1",
+        "workspace_id": "w1"
+      }
+    ]
+  }
+}
