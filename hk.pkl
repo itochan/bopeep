@@ -1,0 +1,76 @@
+amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
+
+import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
+
+local linters = new Mapping<String, Step | Group> {
+  // EOL and whitespace
+  ["trailing-whitespace"] = Builtins.trailing_whitespace
+  ["newlines"] = Builtins.newlines
+  ["mixed-line-ending"] = Builtins.mixed_line_ending
+  ["byte-order-marker"] = Builtins.byte_order_marker
+  ["editorconfig-checker"] = Builtins.editorconfig_checker
+  // File accidents
+  ["check-merge-conflict"] = Builtins.check_merge_conflict
+  ["check-case-conflict"] = Builtins.check_case_conflict
+  ["check-added-large-files"] = Builtins.check_added_large_files
+  ["check-executables-have-shebangs"] = Builtins.check_executables_have_shebangs
+  ["check-shebang-scripts-are-executable"] = Builtins.check_shebang_scripts_are_executable
+  // Secrets
+  ["detect-private-key"] = Builtins.detect_private_key
+  ["gitleaks"] = Builtins.gitleaks
+  // Go
+  ["golangci-lint-fmt"] = Builtins.golangci_lint_fmt
+  ["golangci-lint"] = Builtins.golangci_lint
+  ["gomod-tidy"] = Builtins.gomod_tidy
+  // GitHub Actions
+  ["jactionlint"] = Builtins.jactionlint
+  ["zizmor"] = Builtins.zizmor
+  ["pinact"] = Builtins.pinact
+  // Markdown
+  ["rumdl-format"] = Builtins.rumdl_format
+  ["rumdl"] = Builtins.rumdl
+  // YAML
+  ["yamlfmt"] = Builtins.yamlfmt
+  // Shell
+  ["shfmt"] = Builtins.shfmt
+  ["shellcheck"] = Builtins.shellcheck
+  // mise and pkl
+  ["mise"] = Builtins.mise
+  ["pkl-format"] = Builtins.pkl_format
+  // Spelling
+  ["typos"] = Builtins.typos
+  // hk itself
+  ["hk-validate"] = Builtins.hk_validate
+}
+
+hooks {
+  ["pre-commit"] {
+    fix = true
+    stash = "git"
+    steps {
+      ...linters
+      ["no-commit-to-branch"] = Builtins.no_commit_to_branch
+    }
+  }
+  ["commit-msg"] {
+    steps {
+      ["check-conventional-commit"] = Builtins.check_conventional_commit
+    }
+  }
+  ["pre-push"] {
+    steps {
+      // Scan every pushed commit one by one, so a secret added in an
+      // intermediate commit and removed later is still found.
+      ["gitleaks"] = (Builtins.gitleaks) {
+        scan = "commits"
+      }
+    }
+  }
+  ["check"] {
+    steps = linters
+  }
+  ["fix"] {
+    fix = true
+    steps = linters
+  }
+}
