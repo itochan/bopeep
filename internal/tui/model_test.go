@@ -829,3 +829,134 @@ func TestPaneCWDsIncludeForeground(t *testing.T) {
 		t.Errorf("paneCWDs = %v, want %v", got, want)
 	}
 }
+
+// startDeps is a board inside Herdr with a pane in w1 working in /src/app, a
+// clone of example/app, and PR 42 waiting for review without a tab.
+func startDeps(t *testing.T) (Deps, *mux.Fake) {
+	t.Helper()
+	pane := mux.Pane{PaneID: "p1", TabID: "t1", WorkspaceID: "w1", CWD: "/src/app", SessionID: "s1", Status: mux.StatusIdle}
+	fake := &mux.Fake{PanesVal: []mux.Pane{pane}, OpenPane: mux.Pane{PaneID: "p9", TabID: "t9", WorkspaceID: "w1"}}
+	d := testDeps(t, fake)
+	d.Git = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] != "-C" || args[1] != "/src/app" {
+			return nil, errors.New("not a git repository")
+		}
+		switch args[2] {
+		case "rev-parse":
+			return []byte("/src/app/.git\n"), nil
+		case "remote":
+			return []byte("git@github.com:example/app.git\n"), nil
+		}
+		return nil, errors.New("unexpected git " + strings.Join(args, " "))
+	}
+	d.LookPath = func(string) (string, error) { return "", errors.New("not found") }
+	return d, fake
+}
+
+// selectPR moves the selection to the row of url, searching from the top.
+func selectPR(t *testing.T, m tea.Model, url string) tea.Model {
+	t.Helper()
+	for range 20 {
+		m = send(t, m, keyPress("k"))
+	}
+	for range 20 {
+		if r := m.(model).selected(); r.PR != nil && r.PR.URL == url {
+			return m
+		}
+		m = send(t, m, keyPress("j"))
+	}
+	t.Fatalf("no row for %s", url)
+	return m
+}
+
+func startBoard(t *testing.T, d Deps, fake *mux.Fake) tea.Model {
+	t.Helper()
+	m := send(t, New(d), panesMsg{panes: fake.PanesVal}, cacheMsg{snap: snapshot(t0, []string{pr42URL}, queuedPR(42))})
+	return selectPR(t, m, pr42URL)
+}
+
+// enter presses Enter and applies every message its command produces.
+func enter(t *testing.T, m tea.Model) tea.Model {
+	t.Helper()
+	m, cmd := m.Update(keyPress("enter"))
+	return send(t, m, runAll(cmd)...)
+}
+
+func TestEnterStartsTab(t *testing.T) {
+	d, fake := startDeps(t)
+	enter(t, startBoard(t, d, fake))
+	want := []mux.OpenSpec{{WorkspaceID: "w1", CWD: "/src/app", Label: "#42", Command: "claude -w '#42'"}}
+	if !slices.Equal(fake.Opened, want) {
+		t.Errorf("Opened = %+v, want %+v", fake.Opened, want)
+	}
+}
+
+func TestEnterTwiceOpensOnce(t *testing.T) {
+	d, fake := startDeps(t)
+	m, first := startBoard(t, d, fake).Update(keyPress("enter"))
+	m, second := m.Update(keyPress("enter"))
+	if second != nil {
+		t.Error("second Enter while starting returned a command")
+	}
+	if out := render(m); !strings.Contains(out, "starting #42…") {
+		t.Errorf("footer lacks the starting notice:\n%s", out)
+	}
+	runAll(first)
+	if len(fake.Opened) != 1 {
+		t.Errorf("Opened %d tabs, want 1", len(fake.Opened))
+	}
+}
+
+func TestEnterFocusesStartedTab(t *testing.T) {
+	d, fake := startDeps(t)
+	m := enter(t, startBoard(t, d, fake))
+	enter(t, m)
+	if !slices.Contains(fake.Calls, "focus t9") {
+		t.Errorf("Calls = %v, want focus t9", fake.Calls)
+	}
+	if len(fake.Opened) != 1 {
+		t.Errorf("Opened %d tabs, want 1", len(fake.Opened))
+	}
+}
+
+func TestEnterReopensClosedStartedTab(t *testing.T) {
+	d, fake := startDeps(t)
+	m := enter(t, startBoard(t, d, fake))
+	fake.FocusErr = map[string]error{"t9": errors.New("no such tab")}
+	enter(t, m)
+	if len(fake.Opened) != 2 {
+		t.Errorf("Opened %d tabs, want 2", len(fake.Opened))
+	}
+}
+
+func TestEnterNoCloneOpensBrowser(t *testing.T) {
+	d, fake := startDeps(t)
+	fake.PanesVal = nil
+	var opened []string
+	d.OpenURL = func(u string) error { opened = append(opened, u); return nil }
+	m := enter(t, startBoard(t, d, fake))
+	if !slices.Equal(opened, []string{pr42URL}) {
+		t.Errorf("opened = %v, want [%s]", opened, pr42URL)
+	}
+	if len(fake.Opened) != 0 {
+		t.Errorf("Opened = %+v, want none", fake.Opened)
+	}
+	if out := render(m); !strings.Contains(out, "no local clone of example/app") {
+		t.Errorf("footer lacks the no-clone notice:\n%s", out)
+	}
+}
+
+func TestEnterStartErrorShown(t *testing.T) {
+	d, fake := startDeps(t)
+	fake.OpenPane, fake.OpenErr = mux.Pane{}, errors.New("herdr down")
+	m := enter(t, startBoard(t, d, fake))
+	if out := render(m); !strings.Contains(out, "herdr down") {
+		t.Errorf("footer lacks the error:\n%s", out)
+	}
+	// Not remembered: the next Enter tries again instead of focusing.
+	fake.OpenErr = nil
+	enter(t, m)
+	if len(fake.Opened) != 2 {
+		t.Errorf("Opened %d tabs, want 2", len(fake.Opened))
+	}
+}

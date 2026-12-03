@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
 	"github.com/itochan/bopeep/internal/repo"
+	"github.com/itochan/bopeep/internal/start"
 	"github.com/itochan/bopeep/internal/transcript"
 )
 
@@ -261,6 +263,54 @@ func focusPane(m mux.Mux, p mux.Pane) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), muxTimeout)
 		defer cancel()
 		return actionMsg{err: m.Focus(ctx, p)}
+	}
+}
+
+// startedMsg is the result of startTab. pane is the tab opened or focused for
+// url, empty when there is none; noClone means no local clone of repo was
+// found and the PR was opened in the browser instead (err is that failure).
+type startedMsg struct {
+	url     string
+	repo    string
+	pane    mux.Pane
+	noClone bool
+	err     error
+}
+
+// startTab focuses prev when given and it still exists; otherwise it locates
+// a clone of the PR's repository and opens a tab there running
+// `claude -w '#N'`, or opens the PR in the browser when there is no clone.
+func startTab(d Deps, panes []mux.Pane, pr gh.PR, prev *mux.Pane) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), muxTimeout)
+		defer cancel()
+		msg := startedMsg{url: pr.URL, repo: pr.Repo}
+		if prev != nil && d.Mux.Focus(ctx, *prev) == nil {
+			msg.pane = *prev
+			return msg
+		}
+		lookPath := d.LookPath
+		if lookPath == nil {
+			lookPath = func(string) (string, error) { return "", start.ErrNoClone }
+		}
+		run := d.Git
+		if run == nil {
+			run = func(context.Context, string, ...string) ([]byte, error) { return nil, start.ErrNoClone }
+		}
+		t, err := start.Locate(ctx, run, lookPath, panes, pr.Repo)
+		switch {
+		case errors.Is(err, start.ErrNoClone):
+			msg.noClone = true
+			if d.OpenURL != nil {
+				msg.err = d.OpenURL(pr.URL)
+			}
+			return msg
+		case err != nil:
+			msg.err = err
+			return msg
+		}
+		msg.pane, msg.err = d.Mux.Open(ctx, start.Spec(t, pr.Repo, pr.Number))
+		return msg
 	}
 }
 

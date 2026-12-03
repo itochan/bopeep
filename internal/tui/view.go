@@ -239,8 +239,12 @@ func (m model) footer() []string {
 }
 
 // keyHelp names what Enter does on the selected line: on a repo header it
-// folds or unfolds the group. It stays short enough for a 40-cell terminal.
+// folds or unfolds the group, on a PR row without a tab inside Herdr it starts
+// one. It stays short enough for a 40-cell terminal.
 func (m model) keyHelp() string {
+	if r := m.selected(); r.Pane == nil && r.PR != nil && m.d.Mux != nil {
+		return strings.Replace(keyHelp, "Enter focus", "Enter start", 1)
+	}
 	if l, ok := m.current(); ok && l.kind == lineGroup {
 		word := "fold"
 		if l.folded {
