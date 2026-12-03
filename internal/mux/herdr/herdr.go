@@ -44,12 +44,13 @@ func (h *Herdr) call(ctx context.Context, args ...string) ([]byte, error) {
 type agentList struct {
 	Result struct {
 		Agents []struct {
-			PaneID       string `json:"pane_id"`
-			TabID        string `json:"tab_id"`
-			WorkspaceID  string `json:"workspace_id"`
-			CWD          string `json:"cwd"`
-			AgentStatus  string `json:"agent_status"`
-			AgentSession struct {
+			PaneID        string `json:"pane_id"`
+			TabID         string `json:"tab_id"`
+			WorkspaceID   string `json:"workspace_id"`
+			CWD           string `json:"cwd"`
+			ForegroundCWD string `json:"foreground_cwd"`
+			AgentStatus   string `json:"agent_status"`
+			AgentSession  struct {
 				Value string `json:"value"`
 			} `json:"agent_session"`
 		} `json:"agents"`
@@ -91,13 +92,14 @@ func (h *Herdr) Panes(ctx context.Context) ([]mux.Pane, error) {
 	panes := make([]mux.Pane, 0, len(agents.Result.Agents))
 	for _, a := range agents.Result.Agents {
 		panes = append(panes, mux.Pane{
-			PaneID:      a.PaneID,
-			TabID:       a.TabID,
-			WorkspaceID: a.WorkspaceID,
-			CWD:         a.CWD,
-			TabLabel:    labels[a.TabID],
-			SessionID:   a.AgentSession.Value,
-			Status:      parseStatus(a.AgentStatus),
+			PaneID:        a.PaneID,
+			TabID:         a.TabID,
+			WorkspaceID:   a.WorkspaceID,
+			CWD:           a.CWD,
+			ForegroundCWD: a.ForegroundCWD,
+			TabLabel:      labels[a.TabID],
+			SessionID:     a.AgentSession.Value,
+			Status:        parseStatus(a.AgentStatus),
 		})
 	}
 	return panes, nil

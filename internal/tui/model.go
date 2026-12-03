@@ -411,12 +411,15 @@ func (m model) liveSessions() []string {
 	return out
 }
 
-// paneCWDs lists the panes' working directories.
+// paneCWDs lists the panes' working directories, the shell's and the
+// foreground process's.
 func (m model) paneCWDs() []string {
 	var out []string
 	for _, p := range m.panes {
-		if p.CWD != "" {
-			out = append(out, p.CWD)
+		for _, d := range []string{p.CWD, p.ForegroundCWD} {
+			if d != "" {
+				out = append(out, d)
+			}
 		}
 	}
 	return out

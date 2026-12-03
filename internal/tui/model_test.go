@@ -821,3 +821,11 @@ func TestLoadLocalResolvesPaneWorktreeRepos(t *testing.T) {
 		t.Errorf("repos = %v, want %v", msg.repos, want)
 	}
 }
+
+func TestPaneCWDsIncludeForeground(t *testing.T) {
+	m := model{panes: []mux.Pane{{CWD: "/src/app", ForegroundCWD: "/src/app/.claude/worktrees/pr-42"}, {}}}
+	want := []string{"/src/app", "/src/app/.claude/worktrees/pr-42"}
+	if got := m.paneCWDs(); !slices.Equal(got, want) {
+		t.Errorf("paneCWDs = %v, want %v", got, want)
+	}
+}

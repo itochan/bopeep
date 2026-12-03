@@ -21,9 +21,12 @@ type Pane struct {
 	TabID       string
 	WorkspaceID string
 	CWD         string
-	TabLabel    string
-	SessionID   string
-	Status      Status
+	// ForegroundCWD is the working directory of the pane's foreground process
+	// (the agent), which can differ from CWD, the shell's; "" when unknown.
+	ForegroundCWD string
+	TabLabel      string
+	SessionID     string
+	Status        Status
 }
 
 // Mux is the operations bopeep needs from a terminal multiplexer.
