@@ -16,6 +16,8 @@ import (
 const (
 	bin     = "herdr"
 	timeout = 2 * time.Second
+	// openTimeout bounds each command of Open, which creates a shell.
+	openTimeout = 5 * time.Second
 )
 
 // Herdr is the mux.Mux for Herdr.
@@ -32,7 +34,11 @@ func New(run execx.Runner) *Herdr { return &Herdr{run: run} }
 func (h *Herdr) Name() string { return "herdr" }
 
 func (h *Herdr) call(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	return h.callFor(ctx, timeout, args...)
+}
+
+func (h *Herdr) callFor(ctx context.Context, d time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	out, err := h.run(ctx, bin, args...)
 	if err != nil {
@@ -124,6 +130,46 @@ func (h *Herdr) Focus(ctx context.Context, p mux.Pane) error {
 func (h *Herdr) CloseTab(ctx context.Context, p mux.Pane) error {
 	_, err := h.call(ctx, "tab", "close", p.TabID)
 	return err
+}
+
+// created is the part of `herdr tab create` / `workspace create` output that
+// Open reads.
+type created struct {
+	Result struct {
+		RootPane struct {
+			PaneID      string `json:"pane_id"`
+			TabID       string `json:"tab_id"`
+			WorkspaceID string `json:"workspace_id"`
+			CWD         string `json:"cwd"`
+		} `json:"root_pane"`
+	} `json:"result"`
+}
+
+// Open creates a tab in s.WorkspaceID, or a workspace when that is empty, and
+// runs s.Command in its root pane. Both are focused on creation.
+func (h *Herdr) Open(ctx context.Context, s mux.OpenSpec) (mux.Pane, error) {
+	args := []string{"tab", "create", "--workspace", s.WorkspaceID}
+	if s.WorkspaceID == "" {
+		args = []string{"workspace", "create"}
+	}
+	args = append(args, "--cwd", s.CWD, "--label", s.Label, "--focus")
+	out, err := h.callFor(ctx, openTimeout, args...)
+	if err != nil {
+		return mux.Pane{}, err
+	}
+	var c created
+	if err := json.Unmarshal(out, &c); err != nil {
+		return mux.Pane{}, fmt.Errorf("herdr %s %s: decode: %w", args[0], args[1], err)
+	}
+	rp := c.Result.RootPane
+	if rp.PaneID == "" {
+		return mux.Pane{}, fmt.Errorf("herdr %s %s: no root pane in the response", args[0], args[1])
+	}
+	p := mux.Pane{PaneID: rp.PaneID, TabID: rp.TabID, WorkspaceID: rp.WorkspaceID, CWD: rp.CWD}
+	if _, err := h.callFor(ctx, openTimeout, "pane", "run", p.PaneID, s.Command); err != nil {
+		return p, err
+	}
+	return p, nil
 }
 
 // ReadBottom returns the last visible lines of the pane, ANSI escapes kept.
