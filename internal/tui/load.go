@@ -16,6 +16,7 @@ import (
 	"github.com/itochan/bopeep/internal/execx"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/repo"
 	"github.com/itochan/bopeep/internal/transcript"
 )
 
@@ -26,6 +27,7 @@ const (
 	ghInterval     = 5 * time.Minute
 	muxTimeout     = 10 * time.Second
 	gitTimeout     = 30 * time.Second
+	originTimeout  = 5 * time.Second
 )
 
 // Messages produced by the commands below. seq lets Update drop a result that
@@ -36,6 +38,7 @@ type (
 		events      map[string][]events.Event
 		closed      []closed.Record
 		transcripts map[string]transcript.Info
+		repos       map[string]string // clone → owner/repo, for claude -w worktrees
 		// err is shown to the user. failed means nothing was loaded and the
 		// previous data should stay; a transcript error alone is not fatal.
 		err    error
@@ -138,8 +141,10 @@ func statEvents(stateDir string) tea.Cmd {
 // transcript named by its latest event with a TranscriptPath. A session in
 // live (running in a pane) without such an event is looked up as
 // <projectsDir>/*/<id>.jsonl, where Claude Code keeps transcripts; an empty
-// projectsDir skips that.
-func loadLocal(stateDir, projectsDir string, live []string, reader *transcript.Reader, seq int) tea.Cmd {
+// projectsDir skips that. It also resolves, through repos, the origin of each
+// clone that has a `claude -w '#N'` worktree among the event and pane CWDs
+// (cwds).
+func loadLocal(stateDir, projectsDir string, live, cwds []string, reader *transcript.Reader, repos *repo.Cache, seq int) tea.Cmd {
 	return func() tea.Msg {
 		evs, err := events.LoadAll(stateDir)
 		if err != nil {
@@ -173,8 +178,37 @@ func loadLocal(stateDir, projectsDir string, live []string, reader *transcript.R
 			}
 			msg.transcripts[sid] = info
 		}
+		msg.repos = worktreeRepos(evs, cwds, repos)
 		return msg
 	}
+}
+
+// worktreeRepos maps each clone with a PR worktree among the CWDs of evs and
+// cwds to its origin's owner/repo. Clones without a GitHub origin are left out.
+func worktreeRepos(evs map[string][]events.Event, cwds []string, repos *repo.Cache) map[string]string {
+	clones := map[string]bool{}
+	add := func(cwd string) {
+		if clone, _, ok := repo.WorktreePR(cwd); ok {
+			clones[clone] = true
+		}
+	}
+	for _, list := range evs {
+		for _, ev := range list {
+			add(ev.CWD)
+		}
+	}
+	for _, cwd := range cwds {
+		add(cwd)
+	}
+	out := map[string]string{}
+	for clone := range clones {
+		ctx, cancel := context.WithTimeout(context.Background(), originTimeout)
+		if r := repos.Origin(ctx, clone); r != "" {
+			out[clone] = r
+		}
+		cancel()
+	}
+	return out
 }
 
 // findTranscript returns the first <projectsDir>/*/<sid>.jsonl, or "".
