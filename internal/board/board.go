@@ -12,6 +12,7 @@ import (
 	"github.com/itochan/bopeep/internal/events"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/repo"
 	"github.com/itochan/bopeep/internal/transcript"
 )
 
@@ -68,6 +69,9 @@ type Input struct {
 	Transcripts map[string]transcript.Info
 	GitHub      gh.Snapshot
 	Closed      []closed.Record
+	// Repos maps a clone's path to the owner/repo of its origin, for linking
+	// sessions in `claude -w '#N'` worktrees (see repo.WorktreePR).
+	Repos map[string]string
 }
 
 type session struct {
@@ -98,10 +102,29 @@ func sessions(in Input) []session {
 			seen[id] = true
 		}
 		evs := in.Events[id]
-		pr, issue := linkOf(evs, in.Transcripts[id])
+		pr, issue := linkOf(evs, in.Transcripts[id], worktreeLink(in.Repos, p, evs))
 		out = append(out, session{id: id, pane: p, evs: evs, prURL: pr, issue: issue})
 	}
 	return out
+}
+
+// worktreeLink returns the PR a session's Claude Code worktree was created
+// for, or "". Claude's own directory is wanted, not the shell's: the pane's
+// foreground CWD, else the newest event CWD (reported by Claude's hooks), else
+// the pane's CWD.
+func worktreeLink(repos map[string]string, p mux.Pane, evs []events.Event) string {
+	cwd := p.ForegroundCWD
+	for i := len(evs) - 1; cwd == "" && i >= 0; i-- {
+		cwd = evs[i].CWD
+	}
+	if cwd == "" {
+		cwd = p.CWD
+	}
+	clone, n, ok := repo.WorktreePR(cwd)
+	if !ok || repos[clone] == "" {
+		return ""
+	}
+	return pullURL(repos[clone], n)
 }
 
 // sessionInPane returns the session of the newest event recorded in paneID,
@@ -144,8 +167,8 @@ func LinkedPRs(in Input) []string {
 // by Since oldest first, the others newest first, unknown Since last.
 func Compute(in Input) []Row {
 	var rows []Row
-	claimed := map[string]bool{} // PR URLs already shown on a row
-	shown := map[string]bool{}   // session ids with a row
+	claimed := urlSet{}        // PR URLs already shown on a row
+	shown := map[string]bool{} // session ids with a row
 
 	for _, s := range sessions(in) {
 		rows = append(rows, sessionRow(in, s))
@@ -153,7 +176,7 @@ func Compute(in Input) []Row {
 			shown[s.id] = true
 		}
 		if s.prURL != "" {
-			claimed[s.prURL] = true
+			claimed.add(s.prURL)
 		}
 	}
 
@@ -195,11 +218,11 @@ func sessionRow(in Input, s session) Row {
 // closedRows shows closed sessions whose PR got new commits or a re-request,
 // unless the session is back in a pane or the PR is already on a row. When
 // several records share a PR, the latest wins.
-func closedRows(in Input, shown, claimed, queued map[string]bool) []Row {
+func closedRows(in Input, shown map[string]bool, claimed urlSet, queued map[string]bool) []Row {
 	latest := map[string]closed.Record{}
 	for _, r := range in.Closed {
 		u, _ := normalizeLink(r.PRURL)
-		if u == "" || claimed[u] || shown[r.SessionID] {
+		if u == "" || claimed.has(u) || shown[r.SessionID] {
 			continue
 		}
 		pr, ok := in.GitHub.PRs[u]
@@ -215,7 +238,7 @@ func closedRows(in Input, shown, claimed, queued map[string]bool) []Row {
 	}
 	var rows []Row
 	for u, r := range latest {
-		claimed[u] = true
+		claimed.add(u)
 		f := facts{pr: lookupPR(in.GitHub, u), queued: queued[u]}
 		col, detail, mark := decide(f)
 		title := r.Title
@@ -232,7 +255,7 @@ func closedRows(in Input, shown, claimed, queued map[string]bool) []Row {
 
 // tablessRows shows PRs not linked to any row: the review queue, and reviewed
 // PRs with new commits, a re-request or waiting on the author.
-func tablessRows(in Input, claimed, queued map[string]bool) []Row {
+func tablessRows(in Input, claimed urlSet, queued map[string]bool) []Row {
 	urls := append([]string(nil), in.GitHub.Queue...)
 	for u, pr := range in.GitHub.PRs {
 		switch gh.Classify(pr) {
@@ -242,10 +265,10 @@ func tablessRows(in Input, claimed, queued map[string]bool) []Row {
 	}
 	var rows []Row
 	for _, u := range urls {
-		if claimed[u] {
+		if claimed.has(u) {
 			continue
 		}
-		claimed[u] = true
+		claimed.add(u)
 		f := facts{pr: lookupPR(in.GitHub, u), queued: queued[u]}
 		col, detail, mark := decide(f)
 		rows = append(rows, Row{Column: col, Title: reviewTitle(f.pr, u), Detail: detail, PR: f.pr, Mark: mark})
@@ -308,3 +331,11 @@ func sortRows(rows []Row) {
 		return key(a) < key(b)
 	})
 }
+
+// urlSet is a set of PR URLs compared ignoring case: GitHub owner and repo
+// names are case-insensitive, and a URL built from a clone's origin may be
+// spelled differently from the one GitHub returns.
+type urlSet map[string]bool
+
+func (s urlSet) add(u string)      { s[strings.ToLower(u)] = true }
+func (s urlSet) has(u string) bool { return s[strings.ToLower(u)] }

@@ -459,3 +459,99 @@ func TestPaneWithoutAnySessionIsShown(t *testing.T) {
 		}
 	}
 }
+
+const pr42URL = "https://github.com/example/app/pull/42"
+
+// worktreeInput is one pane, s1, whose session sits in a claude -w worktree
+// for #42 of example/app.
+func worktreeInput(cwd string) Input {
+	p := pane("s1", mux.StatusIdle, "a")
+	p.CWD = cwd
+	return Input{
+		Panes: []mux.Pane{p},
+		Repos: map[string]string{"/src/app": "example/app"},
+	}
+}
+
+func TestWorktreeLinksPR(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42/sub")
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr42URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr42URL)
+	}
+	rows := Compute(in)
+	if len(rows) != 1 || rows[0].PR == nil || rows[0].PR.URL != pr42URL {
+		t.Errorf("rows = %+v, want one row linked to %s", rows, pr42URL)
+	}
+}
+
+func TestWorktreeUsesEventCWDWhenPaneHasNone(t *testing.T) {
+	in := worktreeInput("")
+	e := ev("s1", "SessionStart", 1)
+	e.CWD = "/src/app/.claude/worktrees/pr-42"
+	in.Events = map[string][]events.Event{"s1": {e}}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr42URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr42URL)
+	}
+}
+
+func TestExplicitLinkBeatsWorktree(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Events = map[string][]events.Event{"s1": {withLink(ev("s1", events.EventLink, 1), "example/app#7")}}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr7URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr7URL)
+	}
+}
+
+func TestTranscriptPRBeatsWorktree(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Transcripts = map[string]transcript.Info{"s1": {PRs: []transcript.PRRef{{URL: pr9URL}}}}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr9URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr9URL)
+	}
+}
+
+func TestWorktreeWithoutRepoNotLinked(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Repos = nil
+	if got := LinkedPRs(in); len(got) != 0 {
+		t.Errorf("LinkedPRs = %v, want none", got)
+	}
+}
+
+func TestWorktreeFromForegroundCWD(t *testing.T) {
+	// Herdr's cwd is the shell's; Claude runs in the worktree.
+	in := worktreeInput("/src/app")
+	in.Panes[0].ForegroundCWD = "/src/app/.claude/worktrees/pr-42"
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr42URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr42URL)
+	}
+}
+
+func TestWorktreeForegroundCWDBeatsShellCWD(t *testing.T) {
+	// The shell started in pr-42, but Claude now runs in another worktree.
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Panes[0].ForegroundCWD = "/src/app/.claude/worktrees/review"
+	if got := LinkedPRs(in); len(got) != 0 {
+		t.Errorf("LinkedPRs = %v, want none", got)
+	}
+}
+
+func TestWorktreeEventCWDBeatsShellCWD(t *testing.T) {
+	in := worktreeInput("/src/app")
+	e := ev("s1", "SessionStart", 1)
+	e.CWD = "/src/app/.claude/worktrees/pr-42"
+	in.Events = map[string][]events.Event{"s1": {e}}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr42URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr42URL)
+	}
+}
+
+func TestWorktreeLinkClaimsQueuedPRIgnoringCase(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Repos = map[string]string{"/src/app": "Example/App"}
+	in.GitHub = gh.Snapshot{Queue: []string{pr42URL}}
+	rows := Compute(in)
+	if len(rows) != 1 || rows[0].Pane == nil {
+		t.Errorf("rows = %+v, want only the session row", summarize(rows))
+	}
+}

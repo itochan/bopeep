@@ -18,6 +18,7 @@ import (
 	"github.com/itochan/bopeep/internal/execx"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/repo"
 	"github.com/itochan/bopeep/internal/transcript"
 )
 
@@ -40,6 +41,7 @@ type Deps struct {
 type model struct {
 	d      Deps
 	reader *transcript.Reader
+	origin *repo.Cache // origins of clones with claude -w worktrees
 	now    time.Time
 	width  int
 	height int
@@ -47,6 +49,7 @@ type model struct {
 	// Loaded data.
 	events      map[string][]events.Event
 	transcripts map[string]transcript.Info
+	repos       map[string]string
 	closed      []closed.Record
 	panes       []mux.Pane
 	localSeq    int // last local load started
@@ -98,6 +101,7 @@ func New(d Deps) tea.Model {
 	return model{
 		d:         d,
 		reader:    transcript.NewReader(),
+		origin:    repo.NewCache(d.Git),
 		now:       d.Now(),
 		width:     80,
 		wantFetch: true,
@@ -113,7 +117,7 @@ func Run(d Deps) error {
 func (m model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		loadCache(m.d.StateDir),
-		loadLocal(m.d.StateDir, m.d.ProjectsDir, nil, m.reader, m.localSeq),
+		loadLocal(m.d.StateDir, m.d.ProjectsDir, nil, nil, m.reader, m.origin, m.localSeq),
 		loadViewer(m.d.GH),
 		eventsTick(),
 		ghTick(),
@@ -159,7 +163,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setNotice("load: " + msg.err.Error())
 		}
 		if !msg.failed {
-			m.events, m.closed, m.transcripts = msg.events, msg.closed, msg.transcripts
+			m.events, m.closed, m.transcripts, m.repos = msg.events, msg.closed, msg.transcripts, msg.repos
 		}
 		cmd = m.tryFetch()
 	case panesMsg:
@@ -393,7 +397,7 @@ func (m *model) reloadLocal() tea.Cmd {
 	for _, id := range live {
 		m.liveAsked[id] = true
 	}
-	return loadLocal(m.d.StateDir, m.d.ProjectsDir, live, m.reader, m.localSeq)
+	return loadLocal(m.d.StateDir, m.d.ProjectsDir, live, m.paneCWDs(), m.reader, m.origin, m.localSeq)
 }
 
 // liveSessions lists the session ids the panes report.
@@ -402,6 +406,20 @@ func (m model) liveSessions() []string {
 	for _, p := range m.panes {
 		if p.SessionID != "" {
 			out = append(out, p.SessionID)
+		}
+	}
+	return out
+}
+
+// paneCWDs lists the panes' working directories, the shell's and the
+// foreground process's.
+func (m model) paneCWDs() []string {
+	var out []string
+	for _, p := range m.panes {
+		for _, d := range []string{p.CWD, p.ForegroundCWD} {
+			if d != "" {
+				out = append(out, d)
+			}
 		}
 	}
 	return out
@@ -446,6 +464,7 @@ func (m model) input() board.Input {
 	return board.Input{
 		Now: m.now, Events: m.events, Panes: m.panes,
 		Transcripts: m.transcripts, GitHub: m.snapshot(), Closed: m.closed,
+		Repos: m.repos,
 	}
 }
 

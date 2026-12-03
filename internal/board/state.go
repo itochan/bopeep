@@ -131,8 +131,8 @@ func normalizeLink(link string) (pr, issue string) {
 }
 
 // linkOf picks the session's link: the last bopeep.link, else the last PR in
-// the transcript.
-func linkOf(evs []events.Event, tr transcript.Info) (pr, issue string) {
+// the transcript, else worktree (the PR of the session's claude -w worktree).
+func linkOf(evs []events.Event, tr transcript.Info, worktree string) (pr, issue string) {
 	for i := len(evs) - 1; i >= 0; i-- {
 		if evs[i].Event == events.EventLink {
 			return normalizeLink(evs[i].Link)
@@ -147,7 +147,7 @@ func linkOf(evs []events.Event, tr transcript.Info) (pr, issue string) {
 			return pullURL(ref.Repo, ref.Number), ""
 		}
 	}
-	return "", ""
+	return worktree, ""
 }
 
 // prNumber extracts N from a PR URL, or 0.

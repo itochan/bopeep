@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/itochan/bopeep/internal/events"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/repo"
 	"github.com/itochan/bopeep/internal/transcript"
 )
 
@@ -346,7 +348,7 @@ func TestLoadLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg, ok := loadLocal(dir, "", nil, transcript.NewReader(), 3)().(localMsg)
+	msg, ok := loadLocal(dir, "", nil, nil, transcript.NewReader(), nil, 3)().(localMsg)
 	if !ok {
 		t.Fatal("loadLocal did not return a localMsg")
 	}
@@ -668,7 +670,7 @@ func TestLoadLocalFindsTranscriptOfLiveSessionWithoutEvents(t *testing.T) {
 	write("s1", "live without events")
 	write("s2", "not in a pane")
 
-	msg := loadLocal(state, projects, []string{"s1", "s3"}, transcript.NewReader(), 1)().(localMsg)
+	msg := loadLocal(state, projects, []string{"s1", "s3"}, nil, transcript.NewReader(), nil, 1)().(localMsg)
 	if msg.err != nil {
 		t.Fatal(msg.err)
 	}
@@ -778,5 +780,52 @@ func TestTUIWorktreeInUseByAnotherPane(t *testing.T) {
 				t.Errorf("view lacks the in-use notice:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestLoadLocalResolvesWorktreeRepos(t *testing.T) {
+	dir := t.TempDir()
+	if err := events.Append(dir, events.Event{
+		TS: t0, Event: "SessionStart", SessionID: "s1", CWD: "/src/app/.claude/worktrees/pr-42",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	git := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls++
+		want := []string{"git", "-C", "/src/app", "remote", "get-url", "origin"}
+		if got := append([]string{name}, args...); !slices.Equal(got, want) {
+			t.Errorf("ran %v, want %v", got, want)
+		}
+		return []byte("https://github.com/example/app.git\n"), nil
+	}
+	cache := repo.NewCache(git)
+	for range 2 {
+		msg := loadLocal(dir, "", nil, nil, transcript.NewReader(), cache, 1)().(localMsg)
+		if want := map[string]string{"/src/app": "example/app"}; !maps.Equal(msg.repos, want) {
+			t.Errorf("repos = %v, want %v", msg.repos, want)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("git ran %d times, want 1", calls)
+	}
+}
+
+func TestLoadLocalResolvesPaneWorktreeRepos(t *testing.T) {
+	git := func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("git@github.com:example/app.git\n"), nil
+	}
+	msg := loadLocal(t.TempDir(), "", nil, []string{"/src/app/.claude/worktrees/pr-42/sub", "/src/other"},
+		transcript.NewReader(), repo.NewCache(git), 1)().(localMsg)
+	if want := map[string]string{"/src/app": "example/app"}; !maps.Equal(msg.repos, want) {
+		t.Errorf("repos = %v, want %v", msg.repos, want)
+	}
+}
+
+func TestPaneCWDsIncludeForeground(t *testing.T) {
+	m := model{panes: []mux.Pane{{CWD: "/src/app", ForegroundCWD: "/src/app/.claude/worktrees/pr-42"}, {}}}
+	want := []string{"/src/app", "/src/app/.claude/worktrees/pr-42"}
+	if got := m.paneCWDs(); !slices.Equal(got, want) {
+		t.Errorf("paneCWDs = %v, want %v", got, want)
 	}
 }

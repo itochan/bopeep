@@ -41,7 +41,7 @@ func TestPanesMergesTabLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []mux.Pane{
-		{PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", CWD: "/home/alice/src/example/app", TabLabel: "app work", SessionID: "sess-aaa", Status: mux.StatusWorking},
+		{PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", CWD: "/home/alice/src/example/app", ForegroundCWD: "/home/alice/src/example/app/.claude/worktrees/pr-7", TabLabel: "app work", SessionID: "sess-aaa", Status: mux.StatusWorking},
 		{PaneID: "w2:p1", TabID: "w2:t1", WorkspaceID: "w2", CWD: "/home/alice/src/example/lib", TabLabel: "lib review", SessionID: "sess-bbb", Status: mux.StatusIdle},
 	}
 	if !reflect.DeepEqual(got, want) {
