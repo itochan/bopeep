@@ -960,3 +960,17 @@ func TestEnterStartErrorShown(t *testing.T) {
 		t.Errorf("Opened %d tabs, want 2", len(fake.Opened))
 	}
 }
+
+func TestStartedForgottenWhenLinkedIgnoringCase(t *testing.T) {
+	m := model{
+		started: map[string]mux.Pane{pr42URL: {TabID: "t9"}},
+		rows: []board.Row{{
+			Pane: &mux.Pane{PaneID: "p9"},
+			PR:   &gh.PR{URL: "https://github.com/Example/App/pull/42"},
+		}},
+	}
+	m.forgetLinkedStarts()
+	if len(m.started) != 0 {
+		t.Errorf("started = %v, want empty", m.started)
+	}
+}

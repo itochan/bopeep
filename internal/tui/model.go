@@ -410,8 +410,13 @@ func (m *model) startPR(pr gh.PR) tea.Cmd {
 // a tab: their session has linked.
 func (m *model) forgetLinkedStarts() {
 	for _, r := range m.rows {
-		if r.Pane != nil && r.PR != nil {
-			delete(m.started, r.PR.URL)
+		if r.Pane == nil || r.PR == nil {
+			continue
+		}
+		for u := range m.started {
+			if strings.EqualFold(u, r.PR.URL) {
+				delete(m.started, u)
+			}
 		}
 	}
 }
