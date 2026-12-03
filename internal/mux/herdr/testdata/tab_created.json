@@ -1,0 +1,1 @@
+{"id":"cli:tab:create","result":{"type":"tab_created","tab":{"tab_id":"w1:t9","workspace_id":"w1","label":"#42","number":9,"pane_count":1,"focused":true,"agent_status":"unknown"},"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","workspace_id":"w1","cwd":"/src/app","focused":true,"agent_status":"unknown","revision":1,"terminal_id":"term9"}}}

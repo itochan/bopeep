@@ -29,6 +29,14 @@ type Pane struct {
 	Status        Status
 }
 
+// OpenSpec describes a tab to open with Open.
+type OpenSpec struct {
+	WorkspaceID string // empty: create a new workspace at CWD
+	CWD         string
+	Label       string // the tab's label, or the new workspace's
+	Command     string // run in the new tab's pane
+}
+
 // Mux is the operations bopeep needs from a terminal multiplexer.
 type Mux interface {
 	Name() string
@@ -37,4 +45,7 @@ type Mux interface {
 	// ReadBottom returns the last visible lines of the pane, ANSI escapes included.
 	ReadBottom(ctx context.Context, p Pane, lines int) ([]string, error)
 	CloseTab(ctx context.Context, p Pane) error
+	// Open creates a tab (or a workspace when s.WorkspaceID is empty), runs
+	// s.Command in its pane, focuses it and returns that pane.
+	Open(ctx context.Context, s OpenSpec) (Pane, error)
 }

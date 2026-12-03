@@ -129,3 +129,69 @@ func TestReadBottomStripsCR(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestOpenTab(t *testing.T) {
+	var calls []string
+	h := herdr.New(recorder(&calls, map[string][]byte{"tab create": fixture(t, "tab_created.json")}))
+	got, err := h.Open(context.Background(), mux.OpenSpec{
+		WorkspaceID: "w1", CWD: "/src/app", Label: "#42", Command: "claude -w '#42'",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCalls := []string{
+		"herdr tab create --workspace w1 --cwd /src/app --label #42 --focus",
+		"herdr pane run w1:p9 claude -w '#42'",
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Errorf("calls = %q, want %q", calls, wantCalls)
+	}
+	want := mux.Pane{PaneID: "w1:p9", TabID: "w1:t9", WorkspaceID: "w1", CWD: "/src/app"}
+	if got != want {
+		t.Errorf("pane = %+v, want %+v", got, want)
+	}
+}
+
+func TestOpenWorkspace(t *testing.T) {
+	var calls []string
+	h := herdr.New(recorder(&calls, map[string][]byte{"workspace create": fixture(t, "workspace_created.json")}))
+	got, err := h.Open(context.Background(), mux.OpenSpec{CWD: "/src/app", Label: "app", Command: "claude -w '#42'"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCalls := []string{
+		"herdr workspace create --cwd /src/app --label app --focus",
+		"herdr pane run w5:p1 claude -w '#42'",
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Errorf("calls = %q, want %q", calls, wantCalls)
+	}
+	if got.PaneID != "w5:p1" || got.TabID != "w5:t1" || got.WorkspaceID != "w5" {
+		t.Errorf("pane = %+v", got)
+	}
+}
+
+func TestOpenCreateFails(t *testing.T) {
+	var calls []string
+	h := herdr.New(func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil, errors.New("no such workspace")
+	})
+	if _, err := h.Open(context.Background(), mux.OpenSpec{WorkspaceID: "w1", CWD: "/src/app", Label: "#42", Command: "x"}); err == nil {
+		t.Fatal("Open: want error")
+	}
+	if len(calls) != 1 {
+		t.Errorf("calls = %q, want only the create", calls)
+	}
+}
+
+func TestOpenWithoutRootPaneFails(t *testing.T) {
+	var calls []string
+	h := herdr.New(recorder(&calls, map[string][]byte{"tab create": []byte(`{"result":{"type":"tab_created"}}`)}))
+	if _, err := h.Open(context.Background(), mux.OpenSpec{WorkspaceID: "w1", CWD: "/src/app", Label: "#42", Command: "x"}); err == nil {
+		t.Fatal("Open: want error")
+	}
+	if len(calls) != 1 {
+		t.Errorf("calls = %q, want only the create", calls)
+	}
+}
