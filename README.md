@@ -61,10 +61,22 @@ unfolds it for as long as the board runs.
 | Key     | Action                                                                                                            |
 | ------- | ----------------------------------------------------------------------------------------------------------------- |
 | `↑` `↓` | Select a row (`j` `k` work too)                                                                                   |
-| `Enter` | Focus the row's tab; for a row without a tab, open its PR in a browser; on a repository header, fold or unfold it |
+| `Enter` | Focus the row's tab; for a PR row without a tab, open a tab for it (see below); on a repository header, fold or unfold it |
 | `x`     | Close the tab (see below)                                                                                         |
 | `r`     | Refresh                                                                                                           |
 | `q`     | Quit                                                                                                              |
+
+`Enter` on a PR row without a tab opens a Herdr tab in a local clone of the
+repository and runs `claude -w '#N'` there, which checks the PR out in a new
+worktree. The clone is the one a Herdr workspace already works in (the tab
+opens in that workspace), else the one `ghq list -p -e` finds, when
+[ghq](https://github.com/x-motemen/ghq) is installed (in a new workspace).
+Without a clone, the PR opens in a browser. Pressing `Enter` again before
+Claude starts focuses the tab opened for it. When Herdr is not detected,
+`Enter` opens the PR in a browser.
+
+A session working in a `claude -w '#N'` worktree is linked to PR #N of its
+clone's `origin` without `bopeep link`.
 
 `x` closes the tab after checking that nothing is lost. It asks for
 confirmation if there is unsent input, the agent is blocked, a question is
@@ -151,8 +163,6 @@ mise run check
 
 - tmux support
 - `bopeep poll` and notifications
-- `o` key to start a review: open a new tab for a PR (creating a worktree if
-  needed) and launch Claude in it
 
 ## Acknowledgements
 

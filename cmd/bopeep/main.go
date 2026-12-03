@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -81,6 +82,7 @@ func runTUI(stderr io.Writer) int {
 		Now:      time.Now,
 		OpenURL:  openPR,
 		Git:      execx.OS,
+		LookPath: exec.LookPath,
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		d.ProjectsDir = filepath.Join(home, ".claude", "projects")

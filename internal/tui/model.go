@@ -25,7 +25,8 @@ import (
 const noticeFor = 5 * time.Second
 
 // Deps is what the TUI talks to. Mux is nil outside Herdr. Git runs git for
-// the worktree cleanup after a close; nil skips it. ProjectsDir is Claude
+// the worktree cleanup after a close and for finding clones; nil skips both.
+// LookPath finds ghq for Enter on a tabless PR row; nil means no ghq. ProjectsDir is Claude
 // Code's ~/.claude/projects, where transcripts of sessions without events are
 // looked up; empty skips that.
 type Deps struct {
@@ -36,6 +37,7 @@ type Deps struct {
 	Now         func() time.Time
 	OpenURL     func(url string) error
 	Git         execx.Runner
+	LookPath    func(file string) (string, error)
 }
 
 type model struct {
@@ -71,9 +73,15 @@ type model struct {
 	wantFetch    bool
 	fetching     bool
 
-	rows   []board.Row
-	cursor int               // index among the selectable lines
-	folded map[groupKey]bool // folded repo groups; kept only while running
+	rows []board.Row
+
+	// Tabs opened with Enter on a tabless PR row, keyed by PR URL. starting
+	// holds PRs whose tab is being opened; started the tab opened for a PR
+	// until its session shows on a row, so Enter focuses it, not a new one.
+	starting map[string]bool
+	started  map[string]mux.Pane
+	cursor   int               // index among the selectable lines
+	folded   map[groupKey]bool // folded repo groups; kept only while running
 
 	// Closing a tab (spec §11).
 	closing bool          // a check or close is running
@@ -102,6 +110,8 @@ func New(d Deps) tea.Model {
 		d:         d,
 		reader:    transcript.NewReader(),
 		origin:    repo.NewCache(d.Git),
+		starting:  map[string]bool{},
+		started:   map[string]mux.Pane{},
 		now:       d.Now(),
 		width:     80,
 		wantFetch: true,
@@ -219,6 +229,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.setNotice(msg.err.Error())
 		}
+	case startedMsg:
+		m.applyStarted(msg)
 
 	case checkMsg:
 		switch {
@@ -306,7 +318,8 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.toggle(l.key())
 			return m, nil
 		}
-		return m, m.enter()
+		cmd := m.enter()
+		return m, cmd
 	case "r":
 		return m.refresh()
 	case "x":
@@ -363,15 +376,49 @@ func (m *model) toggle(k groupKey) {
 	m.folded[k] = !m.folded[k]
 }
 
-func (m model) enter() tea.Cmd {
+func (m *model) enter() tea.Cmd {
 	r := m.selected()
 	switch {
 	case r.Pane != nil && m.d.Mux != nil:
 		return focusPane(m.d.Mux, *r.Pane)
+	case r.PR != nil && r.PR.URL != "" && m.d.Mux != nil:
+		return m.startPR(*r.PR)
 	case r.PR != nil && r.PR.URL != "" && m.d.OpenURL != nil:
 		return openURL(m.d.OpenURL, r.PR.URL)
 	}
 	return nil
+}
+
+// startPR opens a tab for a PR without one: it focuses the tab opened for it
+// earlier, if that still exists, and otherwise opens a new one running
+// `claude -w '#N'`. A PR whose tab is still being opened is left alone.
+func (m *model) startPR(pr gh.PR) tea.Cmd {
+	if m.starting[pr.URL] {
+		m.setNotice(fmt.Sprintf("starting #%d…", pr.Number))
+		return nil
+	}
+	m.starting[pr.URL] = true
+	prev, ok := m.started[pr.URL]
+	var focusFirst *mux.Pane
+	if ok {
+		focusFirst = &prev
+	}
+	return startTab(m.d, slices.Clone(m.panes), pr, focusFirst)
+}
+
+// forgetLinkedStarts forgets the tabs opened for PRs that now show on a row with
+// a tab: their session has linked.
+func (m *model) forgetLinkedStarts() {
+	for _, r := range m.rows {
+		if r.Pane == nil || r.PR == nil {
+			continue
+		}
+		for u := range m.started {
+			if strings.EqualFold(u, r.PR.URL) {
+				delete(m.started, u)
+			}
+		}
+	}
 }
 
 // refresh reloads everything now. A failed viewer lookup is retried, since the
@@ -480,6 +527,7 @@ func (m *model) recompute() {
 		}
 	}
 	m.rows = board.Compute(m.input())
+	m.forgetLinkedStarts()
 	sel := m.selectables()
 	if key != "" && m.find(sel, key) {
 		return
@@ -568,4 +616,24 @@ func (m model) selected() board.Row {
 
 func (m *model) setNotice(s string) {
 	m.notice, m.noticeUntil = s, m.now.Add(noticeFor)
+}
+
+func (m *model) applyStarted(msg startedMsg) {
+	delete(m.starting, msg.url)
+	switch {
+	case msg.noClone:
+		text := "no local clone of " + msg.repo + "; opened in browser"
+		if msg.err != nil {
+			text = "no local clone of " + msg.repo + "; " + msg.err.Error()
+		}
+		m.setNotice(text)
+		return
+	case msg.pane.PaneID != "":
+		m.started[msg.url] = msg.pane
+	default:
+		delete(m.started, msg.url)
+	}
+	if msg.err != nil {
+		m.setNotice("start: " + msg.err.Error())
+	}
 }

@@ -513,3 +513,20 @@ func TestGroupFitsNarrowTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyHelpStartOnTablessRow(t *testing.T) {
+	d, fake := startDeps(t)
+	m := startBoard(t, d, fake)
+	if out := render(m); !strings.Contains(out, "Enter start  x close") {
+		t.Errorf("key help does not say Enter starts a tab:\n%s", out)
+	}
+	for range 20 {
+		if m.(model).selected().Pane != nil {
+			break
+		}
+		m = send(t, m, keyPress("j"))
+	}
+	if out := render(m); !strings.Contains(out, "Enter focus  x close") {
+		t.Errorf("key help on a tab row does not say focus:\n%s", out)
+	}
+}
