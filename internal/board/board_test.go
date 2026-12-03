@@ -459,3 +459,61 @@ func TestPaneWithoutAnySessionIsShown(t *testing.T) {
 		}
 	}
 }
+
+const pr42URL = "https://github.com/example/app/pull/42"
+
+// worktreeInput is one pane, s1, whose session sits in a claude -w worktree
+// for #42 of example/app.
+func worktreeInput(cwd string) Input {
+	p := pane("s1", mux.StatusIdle, "a")
+	p.CWD = cwd
+	return Input{
+		Panes: []mux.Pane{p},
+		Repos: map[string]string{"/src/app": "example/app"},
+	}
+}
+
+func TestWorktreeLinksPR(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42/sub")
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr42URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr42URL)
+	}
+	rows := Compute(in)
+	if len(rows) != 1 || rows[0].PR == nil || rows[0].PR.URL != pr42URL {
+		t.Errorf("rows = %+v, want one row linked to %s", rows, pr42URL)
+	}
+}
+
+func TestWorktreeUsesEventCWDWhenPaneHasNone(t *testing.T) {
+	in := worktreeInput("")
+	e := ev("s1", "SessionStart", 1)
+	e.CWD = "/src/app/.claude/worktrees/pr-42"
+	in.Events = map[string][]events.Event{"s1": {e}}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr42URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr42URL)
+	}
+}
+
+func TestExplicitLinkBeatsWorktree(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Events = map[string][]events.Event{"s1": {withLink(ev("s1", events.EventLink, 1), "example/app#7")}}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr7URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr7URL)
+	}
+}
+
+func TestTranscriptPRBeatsWorktree(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Transcripts = map[string]transcript.Info{"s1": {PRs: []transcript.PRRef{{URL: pr9URL}}}}
+	if got := LinkedPRs(in); !reflect.DeepEqual(got, []string{pr9URL}) {
+		t.Errorf("LinkedPRs = %v, want [%s]", got, pr9URL)
+	}
+}
+
+func TestWorktreeWithoutRepoNotLinked(t *testing.T) {
+	in := worktreeInput("/src/app/.claude/worktrees/pr-42")
+	in.Repos = nil
+	if got := LinkedPRs(in); len(got) != 0 {
+		t.Errorf("LinkedPRs = %v, want none", got)
+	}
+}

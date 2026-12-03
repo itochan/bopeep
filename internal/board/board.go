@@ -12,6 +12,7 @@ import (
 	"github.com/itochan/bopeep/internal/events"
 	"github.com/itochan/bopeep/internal/gh"
 	"github.com/itochan/bopeep/internal/mux"
+	"github.com/itochan/bopeep/internal/repo"
 	"github.com/itochan/bopeep/internal/transcript"
 )
 
@@ -68,6 +69,9 @@ type Input struct {
 	Transcripts map[string]transcript.Info
 	GitHub      gh.Snapshot
 	Closed      []closed.Record
+	// Repos maps a clone's path to the owner/repo of its origin, for linking
+	// sessions in `claude -w '#N'` worktrees (see repo.WorktreePR).
+	Repos map[string]string
 }
 
 type session struct {
@@ -98,10 +102,24 @@ func sessions(in Input) []session {
 			seen[id] = true
 		}
 		evs := in.Events[id]
-		pr, issue := linkOf(evs, in.Transcripts[id])
+		pr, issue := linkOf(evs, in.Transcripts[id], worktreeLink(in.Repos, p, evs))
 		out = append(out, session{id: id, pane: p, evs: evs, prURL: pr, issue: issue})
 	}
 	return out
+}
+
+// worktreeLink returns the PR a session's Claude Code worktree was created
+// for, or "". The pane's CWD is used, else the newest event CWD.
+func worktreeLink(repos map[string]string, p mux.Pane, evs []events.Event) string {
+	cwd := p.CWD
+	for i := len(evs) - 1; cwd == "" && i >= 0; i-- {
+		cwd = evs[i].CWD
+	}
+	clone, n, ok := repo.WorktreePR(cwd)
+	if !ok || repos[clone] == "" {
+		return ""
+	}
+	return pullURL(repos[clone], n)
 }
 
 // sessionInPane returns the session of the newest event recorded in paneID,
