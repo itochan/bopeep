@@ -146,6 +146,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 	case tea.KeyPressMsg:
 		return m.key(msg)
+	case tea.MouseClickMsg:
+		m.click(msg.Mouse())
+	case tea.MouseWheelMsg:
+		m.wheel(msg.Mouse())
 
 	case eventsTickMsg:
 		cmd = tea.Batch(statEvents(m.d.StateDir), eventsTick())
@@ -306,13 +310,9 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		return m, tea.Quit
 	case "up", "k":
-		if m.cursor > 0 {
-			m.cursor--
-		}
+		m.move(-1)
 	case "down", "j":
-		if m.cursor < len(m.selectables())-1 {
-			m.cursor++
-		}
+		m.move(1)
 	case "enter":
 		if l, ok := m.current(); ok && l.kind == lineGroup {
 			m.toggle(l.key())
@@ -326,6 +326,47 @@ func (m model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.startCheck()
 	}
 	return m, nil
+}
+
+// move moves the cursor by d selectable lines, stopping at the first and last.
+func (m *model) move(d int) {
+	m.cursor = max(min(m.cursor+d, len(m.selectables())-1), 0)
+}
+
+// asking reports whether a yes/no question is on screen.
+func (m model) asking() bool { return m.confirm != nil || m.remove != nil }
+
+// click selects the line under a left click. A click on a column header, the
+// footer or a question selects nothing.
+func (m *model) click(ms tea.Mouse) {
+	if ms.Button != tea.MouseLeft || m.asking() {
+		return
+	}
+	ls := m.lines()
+	top, n := m.visible(ls, len(m.foot()))
+	if ms.Y < 0 || ms.Y >= n || !ls[top+ms.Y].selectable() {
+		return
+	}
+	m.cursor = 0
+	for _, l := range ls[:top+ms.Y] {
+		if l.selectable() {
+			m.cursor++
+		}
+	}
+}
+
+// wheel moves the cursor a line per wheel step, as the terminal did with the
+// arrow keys before the board took the mouse.
+func (m *model) wheel(ms tea.Mouse) {
+	if m.asking() {
+		return
+	}
+	switch ms.Button {
+	case tea.MouseWheelUp:
+		m.move(-1)
+	case tea.MouseWheelDown:
+		m.move(1)
+	}
 }
 
 // startCheck begins closing the selected row's tab by looking for work that

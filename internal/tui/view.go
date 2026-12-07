@@ -17,6 +17,7 @@ const (
 	ageWidth      = 4  // "now", "59m", "23h", "99d"
 	errWidth      = 60 // runes of gh's error shown in the footer
 	keyHelp       = "Enter focus  x close  r refresh  q quit"
+	mouseHelp     = "click select  wheel move"
 	groupIndent   = 2 // extra cells before a row inside a repo group
 )
 
@@ -29,6 +30,7 @@ var (
 func (m model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	return v
 }
 
@@ -40,23 +42,28 @@ func (m model) render() string {
 		return strings.Join(q, "\n")
 	}
 
+	ls := m.lines()
 	var body []string
-	sel := -1
 	tw := m.titleWidth()
 	n := 0 // index among the selectable lines
-	for _, l := range m.lines() {
+	for _, l := range ls {
 		if !l.selectable() {
 			body = append(body, headerStyle.Render(truncate(fmt.Sprintf("%s (%d)", l.column, l.count), m.width)))
 			continue
-		}
-		if n == m.cursor {
-			sel = len(body)
 		}
 		body = append(body, m.lineText(l, tw, n == m.cursor))
 		n++
 	}
 
-	var foot []string
+	foot := m.foot()
+	top, shown := m.visible(ls, len(foot))
+	return strings.Join(append(body[top:top+shown], foot...), "\n")
+}
+
+// foot is what goes under the body: the selected row's detail lines, then
+// the footer.
+func (m model) foot() []string {
+	var out []string
 	if l, ok := m.current(); ok && l.kind == lineRow {
 		r := m.rows[l.row]
 		prErr := ""
@@ -64,15 +71,39 @@ func (m model) render() string {
 			prErr = m.snapshot().PRErrs[r.PR.URL]
 		}
 		for _, l := range detailLines(r, prErr) {
-			foot = append(foot, faintStyle.Render(truncate(stripControls(l), m.width)))
+			out = append(out, faintStyle.Render(truncate(stripControls(l), m.width)))
 		}
 	}
-	foot = append(foot, m.footer()...)
+	return append(out, m.footer()...)
+}
 
-	if m.height > 0 {
-		body = scroll(body, sel, m.height-len(foot))
+// visible is the part of ls the body shows above footLen lines of foot: the
+// index of its first line and how many lines follow, with the selected line
+// among them. Everything shows while the terminal height is unknown.
+func (m model) visible(ls []line, footLen int) (top, n int) {
+	room := max(m.height-footLen, 1)
+	if m.height <= 0 || len(ls) <= room {
+		return 0, len(ls)
 	}
-	return strings.Join(append(body, foot...), "\n")
+	if sel := m.cursorLine(ls); sel >= room {
+		top = sel - room + 1
+	}
+	return top, room
+}
+
+// cursorLine is the index in ls of the selected line; -1 when there is none.
+func (m model) cursorLine(ls []line) int {
+	n := 0
+	for i, l := range ls {
+		if !l.selectable() {
+			continue
+		}
+		if n == m.cursor {
+			return i
+		}
+		n++
+	}
+	return -1
 }
 
 // question is the screen of a pending yes/no question, or nil when there is
@@ -104,19 +135,6 @@ func removePrompt(r removeAsk) []string {
 		out = append(out, fmt.Sprintf("%d ignored %s (e.g. %s) will be deleted.", n, noun, clean(r.ignored[0])))
 	}
 	return append(out, "", "y remove  any other key keep")
-}
-
-// scroll keeps at most room lines of body, with the selected line visible.
-func scroll(body []string, sel, room int) []string {
-	room = max(room, 1)
-	if len(body) <= room {
-		return body
-	}
-	start := 0
-	if sel >= room {
-		start = sel - room + 1
-	}
-	return body[start : start+room]
 }
 
 // rowPad is the cells of a row other than its title and detail: the indent and
@@ -218,9 +236,16 @@ func prURLOf(r board.Row) string {
 }
 
 // footer is two lines, each cut to the terminal width so that neither wraps:
-// the gh status, then the key help followed by the herdr status and any
-// notice. Only the tail after the key help is cut while the keys fit.
+// the gh status with the mouse help at the right edge when both fit, then the
+// key help followed by the herdr status and any notice. Only the tail after
+// the key help is cut while the keys fit. The mouse help sits on the gh line
+// so that it takes no room from the notices.
 func (m model) footer() []string {
+	gh := truncate(m.ghStatus(), m.width)
+	if gap := m.width - lipgloss.Width(gh) - lipgloss.Width(mouseHelp); gap >= 3 {
+		gh += strings.Repeat(" ", gap) + mouseHelp
+	}
+
 	var extra []string
 	switch {
 	case m.d.Mux == nil:
@@ -235,7 +260,7 @@ func (m model) footer() []string {
 	if room := m.width - lipgloss.Width(keys); len(extra) > 0 && room > 0 {
 		keys += truncate("   "+strings.Join(extra, "  "), room)
 	}
-	return []string{truncate(m.ghStatus(), m.width), keys}
+	return []string{gh, keys}
 }
 
 // keyHelp names what Enter does on the selected line: on a repo header it
