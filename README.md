@@ -66,6 +66,11 @@ unfolds it for as long as the board runs.
 | `r`     | Refresh                                                                                                           |
 | `q`     | Quit                                                                                                              |
 
+A click selects a row or a repository header, and the mouse wheel moves the
+selection like `↑` `↓`. Since the board takes the mouse, selecting text to
+copy needs a modifier held while dragging (`Shift` in most terminals,
+`Option` in macOS Terminal and iTerm2).
+
 `Enter` on a PR row without a tab opens a Herdr tab in a local clone of the
 repository and runs `claude -w '#N'` there, which checks the PR out in a new
 worktree. The clone is the one a Herdr workspace already works in (the tab
